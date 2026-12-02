@@ -48,6 +48,19 @@ const AppState = {
         sortDirectionTable2: "desc",
         pageTable2: 1,
         pageSizeTable2: 15
+    },
+    deliverySplit: {
+        t1SearchQuery: "",
+        t1FilterBU: "ALL",
+        t1Page: 1,
+        t1PageSize: 10,
+        t1SortDirection: "desc",
+        t2SearchQuery: "",
+        t2FilterStatus: "DELIVERING",
+        t2FilterBU: "ALL",
+        t2Page: 1,
+        t2PageSize: 10,
+        t2SortDirection: "desc"
     }
 };
 
@@ -103,6 +116,8 @@ function getCardDisplayName(cardKey) {
         "PICKING": "កំពុង Picking",
         "CHECKING": "កំពុង Checking",
         "DELIVERY": "កំពុង Delivery",
+        "WAITING_DELIVERY": "1. Waiting Delivery",
+        "DELIVERING": "2. Delivering",
         "INCOMPLETE": "In Completed Delivery",
         "COMPLETED": "ជោគជ័យ (Success)"
     };
@@ -128,7 +143,12 @@ function getColumnPrefs(cardKey = null) {
     const allPrefs = getAllCardColumnPrefs();
 
     if (allPrefs[key]) {
-        return allPrefs[key];
+        return { ...allPrefs[key] };
+    }
+
+    // Inherit existing DELIVERY prefs for split delivery tables if not yet customized independently
+    if ((key === "WAITING_DELIVERY" || key === "DELIVERING") && allPrefs["DELIVERY"]) {
+        return { ...allPrefs["DELIVERY"] };
     }
 
     // Default configuration for a card
@@ -152,29 +172,38 @@ function saveColumnPrefs(prefs, cardKey = null) {
     const allPrefs = getAllCardColumnPrefs();
     allPrefs[key] = prefs;
     localStorage.setItem(STORAGE_PER_CARD_COL_PREFS, JSON.stringify(allPrefs));
-    applyColumnVisibility(prefs);
+    if (key === "WAITING_DELIVERY") {
+        applyDeliverySplitColumnVisibility("t1", prefs);
+    } else if (key === "DELIVERING") {
+        applyDeliverySplitColumnVisibility("t2", prefs);
+    } else {
+        applyColumnVisibility(prefs);
+    }
 }
 
 // Reset column preferences for the active card
-function resetColumnPrefsForActiveCard() {
-    const key = getActiveCardKey();
+function resetColumnPrefsForActiveCard(cardKey = null) {
+    const key = cardKey || getActiveCardKey();
     const allPrefs = getAllCardColumnPrefs();
     delete allPrefs[key];
     localStorage.setItem(STORAGE_PER_CARD_COL_PREFS, JSON.stringify(allPrefs));
     const freshDefaults = getColumnPrefs(key);
-    applyColumnVisibility(freshDefaults);
+    if (key === "WAITING_DELIVERY") {
+        applyDeliverySplitColumnVisibility("t1", freshDefaults);
+    } else if (key === "DELIVERING") {
+        applyDeliverySplitColumnVisibility("t2", freshDefaults);
+    } else {
+        applyColumnVisibility(freshDefaults);
+    }
     return freshDefaults;
 }
 
-// Update column count badge (e.g., 5/19, 19/19) on button and popover header/footer
-function updatePersonalDisplayCountBadge(prefs = null) {
-    const cardKey = getActiveCardKey();
-    const curPrefs = prefs || getColumnPrefs(cardKey);
-    const total = DASHBOARD_COLUMNS.length; // 19
+function updateBadgeSet(ids, curPrefs) {
+    const total = DASHBOARD_COLUMNS.length;
     const selectedCount = DASHBOARD_COLUMNS.filter(c => curPrefs[c.key] !== false).length;
     const countText = `${selectedCount}/${total}`;
 
-    const btnBadge = document.getElementById("personalDisplayCountBadge");
+    const btnBadge = document.getElementById(ids.btn);
     if (btnBadge) {
         btnBadge.textContent = countText;
         btnBadge.className = selectedCount < total
@@ -182,7 +211,7 @@ function updatePersonalDisplayCountBadge(prefs = null) {
             : "text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 font-mono border border-blue-200 transition";
     }
 
-    const headerBadge = document.getElementById("personalDisplayHeaderBadge");
+    const headerBadge = document.getElementById(ids.header);
     if (headerBadge) {
         headerBadge.textContent = countText;
         headerBadge.className = selectedCount < total
@@ -190,7 +219,7 @@ function updatePersonalDisplayCountBadge(prefs = null) {
             : "text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 font-mono border border-blue-200 transition";
     }
 
-    const footerBadge = document.getElementById("personalDisplayFooterCountBadge");
+    const footerBadge = document.getElementById(ids.footer);
     if (footerBadge) {
         footerBadge.textContent = countText;
         footerBadge.className = selectedCount < total
@@ -198,27 +227,60 @@ function updatePersonalDisplayCountBadge(prefs = null) {
             : "text-[11px] font-bold font-mono text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200 transition";
     }
 }
+
+// Update column count badge (e.g., 5/21, 21/21) on button and popover header/footer
+function updatePersonalDisplayCountBadge(prefs = null) {
+    const cardKey = getActiveCardKey();
+    const curPrefs = prefs || getColumnPrefs(cardKey);
+    updateBadgeSet({
+        btn: "personalDisplayCountBadge",
+        header: "personalDisplayHeaderBadge",
+        footer: "personalDisplayFooterCountBadge"
+    }, curPrefs);
+}
 window.updatePersonalDisplayCountBadge = updatePersonalDisplayCountBadge;
 
-// Apply column visibility CSS based on the active card's preferences
-function applyColumnVisibility(prefs = null) {
-    const curPrefs = prefs || getColumnPrefs();
-    let styleEl = document.getElementById("personalDisplayStyles");
+// Apply scoped column visibility CSS helper
+function applyScopedColumnStyles(styleId, scopeSelector, curPrefs) {
+    let styleEl = document.getElementById(styleId);
     if (!styleEl) {
         styleEl = document.createElement("style");
-        styleEl.id = "personalDisplayStyles";
+        styleEl.id = styleId;
         document.head.appendChild(styleEl);
     }
-
     const hiddenKeys = Object.keys(curPrefs).filter(k => curPrefs[k] === false);
     if (hiddenKeys.length === 0) {
         styleEl.textContent = "";
     } else {
-        const rules = hiddenKeys.map(k => `[data-col="${k}"] { display: none !important; }`).join("\n");
-        styleEl.textContent = rules;
+        styleEl.textContent = hiddenKeys.map(k => `${scopeSelector} [data-col="${k}"] { display: none !important; }`).join("\n");
     }
-    updatePersonalDisplayCountBadge(curPrefs);
 }
+
+// Apply column visibility CSS based on the active card's preferences
+function applyColumnVisibility(prefs = null) {
+    const curPrefs = prefs || getColumnPrefs();
+    applyScopedColumnStyles("personalDisplayStyles", "#dashboardOrdersTableSection", curPrefs);
+    updatePersonalDisplayCountBadge(curPrefs);
+    applyDeliverySplitColumnVisibility("t1");
+    applyDeliverySplitColumnVisibility("t2");
+}
+
+function applyDeliverySplitColumnVisibility(tableKey, prefs = null) {
+    const isT1 = tableKey === "t1";
+    const cardKey = isT1 ? "WAITING_DELIVERY" : "DELIVERING";
+    const curPrefs = prefs || getColumnPrefs(cardKey);
+    const styleId = isT1 ? "deliveryT1PersonalDisplayStyles" : "deliveryT2PersonalDisplayStyles";
+    const scopeSelector = isT1 ? "#deliverySplitTable1Wrap" : "#deliverySplitTable2Wrap";
+    const prefix = isT1 ? "deliveryT1" : "deliveryT2";
+
+    applyScopedColumnStyles(styleId, scopeSelector, curPrefs);
+    updateBadgeSet({
+        btn: `${prefix}PersonalDisplayCountBadge`,
+        header: `${prefix}PersonalDisplayHeaderBadge`,
+        footer: `${prefix}PersonalDisplayFooterCountBadge`
+    }, curPrefs);
+}
+window.applyDeliverySplitColumnVisibility = applyDeliverySplitColumnVisibility;
 
 // Ordinal helper: 1st, 2nd, 3rd, 4th, 5th...
 function getOrdinal(n) {
@@ -1263,6 +1325,7 @@ const DEMO_ORDERS = [
 // Initialize Application
 document.addEventListener("DOMContentLoaded", () => {
     initAppState();
+    initDeliverySplitSystem();
     initHighlightSystem();
     setupDropdownOptions();
     setupEventListeners();
@@ -1492,14 +1555,16 @@ function setupDropdownOptions() {
         }
     }
 
-    // Filter BU in Dashboard header (Populated from Setup BU)
-    const filterBUSelect = document.getElementById("filterBU");
-    if (filterBUSelect) {
-        const curVal = filterBUSelect.value;
-        filterBUSelect.innerHTML = `<option value="ALL">គ្រប់ BU ទាំងអស់</option>` +
-            AppState.setup.bus.map(b => `<option value="${b.name}">${b.name}</option>`).join("");
-        if (curVal) filterBUSelect.value = curVal;
-    }
+    // Filter BU in Dashboard & Delivery Split headers (Populated from Setup BU)
+    ["filterBU", "deliveryT1FilterBU", "deliveryT2FilterBU"].forEach(selectId => {
+        const filterBUSelect = document.getElementById(selectId);
+        if (filterBUSelect) {
+            const curVal = filterBUSelect.value;
+            filterBUSelect.innerHTML = `<option value="ALL">គ្រប់ BU ទាំងអស់</option>` +
+                AppState.setup.bus.map(b => `<option value="${b.name}">${b.name}</option>`).join("");
+            if (curVal) filterBUSelect.value = curVal;
+        }
+    });
 
     // Document Types Dropdown in Register Order (Populated from Setup Document Type)
     const docSelect = document.getElementById("fieldDocType");
@@ -2682,7 +2747,6 @@ function setupEventListeners() {
                 "CHECKING": "checking",
                 "WAITING_CHECKING": "checking",
                 "DELIVERY": "delivery",
-                "WAITING_DELIVERY": "delivery",
                 "INCOMPLETE": "incompleted-delivery",
                 "COMPLETED": "dashboard"
             };
@@ -4165,37 +4229,43 @@ function renderAll(forceAll = false) {
         renderReportView();
         renderSetupView();
     } else {
-        switch (currentTab) {
-            case "dashboard":
-                renderDashboardTable();
-                break;
-            case "register":
-                renderRegisterView();
-                break;
-            case "picking":
-                renderPickingView();
-                break;
-            case "checking":
-                renderCheckingView();
-                break;
-            case "delivery":
-                renderDeliveryView();
-                break;
-            case "incompleted-delivery":
-                renderIncompletedDeliveryView();
-                break;
-            case "daily-delivery":
-                renderDailyDeliveryView();
-                break;
-            case "report":
-                renderReportView();
-                break;
-            case "setup":
-                renderSetupView();
-                break;
-            default:
-                renderDashboardTable();
-                break;
+        const dashViewEl = document.getElementById("view-dashboard");
+        const isDashTableActive = dashViewEl && !dashViewEl.classList.contains("hidden");
+        if (isDashTableActive) {
+            renderDashboardTable();
+        } else {
+            switch (currentTab) {
+                case "dashboard":
+                    renderDashboardTable();
+                    break;
+                case "register":
+                    renderRegisterView();
+                    break;
+                case "picking":
+                    renderPickingView();
+                    break;
+                case "checking":
+                    renderCheckingView();
+                    break;
+                case "delivery":
+                    renderDeliveryView();
+                    break;
+                case "incompleted-delivery":
+                    renderIncompletedDeliveryView();
+                    break;
+                case "daily-delivery":
+                    renderDailyDeliveryView();
+                    break;
+                case "report":
+                    renderReportView();
+                    break;
+                case "setup":
+                    renderSetupView();
+                    break;
+                default:
+                    renderDashboardTable();
+                    break;
+            }
         }
     }
 
@@ -4247,6 +4317,24 @@ function isOrderDelivery(order) {
     if (s === "waiting delivery" || s.includes("waiting delivery") || s.includes("ready for delivery") || s.includes("រង់ចាំដឹក")) return true;
     if (s === "delivering" || s.includes("delivering") || s === "in delivery" || s.includes("in delivery") || s.includes("កំពុងដឹក") || /^(\d+(?:st|nd|rd|th))\s+(?:delivering|delivery)$/i.test(s)) return true;
     return !!(order.checkingEndTime && !order.deliveryEndTime);
+}
+
+// Active Delivering only (Table 2 in 4. Delivery to customer): Delivering, In Delivery, 2nd/3rd Delivering
+function isOrderActiveDelivering(order) {
+    if (!isOrderDelivery(order)) return false;
+    const s = (order.status || "").toLowerCase().trim();
+    if (s === "waiting delivery" || s.includes("waiting delivery") || s.includes("ready for delivery") || s.includes("រង់ចាំដឹក") || s.includes("checking completed")) {
+        return false;
+    }
+    if (s === "delivering" || s.includes("delivering") || s === "in delivery" || s.includes("in delivery") || s.includes("កំពុងដឹក") || /^(\d+(?:st|nd|rd|th))\s+(?:delivering|delivery)$/i.test(s)) {
+        return true;
+    }
+    return Boolean(order.deliveryStartTime && String(order.deliveryStartTime).trim() !== "" && String(order.deliveryStartTime).trim() !== "-" && !order.deliveryEndTime);
+}
+
+// Waiting Delivery only (Table 1 in 4. Delivery to customer): strictly Waiting Delivery
+function isOrderWaitingDelivery(order) {
+    return isOrderDelivery(order) && !isOrderActiveDelivering(order);
 }
 
 function isOrderIncompletedDelivery(order) {
@@ -4728,8 +4816,188 @@ function getFilteredOrders() {
     return filtered;
 }
 
+// Shared row renderer for Master Order Tables (Dashboard + 4. Delivery to customer Split Tables)
+function renderMasterOrderRowHtml(order, rowIdPrefix = "row-order-") {
+    const badgeInfo = getStatusBadgeInfo(order);
+    const stageProgress = getStageProgressHtml(order);
+    const isHighlighted = AppState.highlightedOrders && AppState.highlightedOrders.has(order.soNumber);
+
+    return `
+        <tr id="${rowIdPrefix}${escapeHtml(order.soNumber)}"
+            data-so="${escapeHtml(order.soNumber)}"
+            onclick="toggleOrderRowHighlight('${escapeHtml(order.soNumber)}', event)"
+            class="order-table-row transition-all border-b border-slate-100 text-xs cursor-pointer ${isHighlighted ? 'order-row-highlighted' : 'hover:bg-slate-50/80'}"
+            title="ចុចដើម្បី Highlight (ចុច Shift ឬ Ctrl ដើម្បីជ្រើសរើសច្រើន Multi-select)">
+            <!-- 1. Status -->
+            <td data-col="status" class="py-3 px-3.5 text-center whitespace-nowrap">
+                <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold ${badgeInfo.class}">
+                    ${badgeInfo.text}
+                </span>
+            </td>
+
+            <!-- 2. Column Date (Date & Time) -->
+            <td data-col="datetime" class="py-3 px-3.5 font-mono text-slate-600 font-medium whitespace-nowrap">
+                ${formatDateTimeDisplay(order.timestamp)}
+            </td>
+
+            <!-- 3. SO# -->
+            <td data-col="soNumber" class="py-3 px-3.5 font-bold text-blue-700 tracking-wide font-mono whitespace-nowrap">
+                <div class="inline-flex items-center gap-1.5 group/copy">
+                    <span class="cursor-pointer hover:underline select-text" onclick="event.stopPropagation(); viewOrderDetails('${escapeHtml(order.soNumber)}')" title="ចុចដើម្បីមើលព័ត៌មានលម្អិត">
+                        ${escapeHtml(order.soNumber)}
+                    </span>
+                    ${order.soNumber && order.soNumber !== '-' ? `
+                    <button type="button" onclick="event.stopPropagation(); copyTextToClipboard('${escapeHtml(order.soNumber)}', 'SO#')" class="copy-btn opacity-0 group-hover/copy:opacity-100 p-0.5 rounded hover:bg-blue-100/80 text-blue-500 hover:text-blue-700 transition cursor-pointer flex-shrink-0" title="Copy SO#: ${escapeHtml(order.soNumber)}">
+                        <i data-lucide="copy" class="w-3 h-3"></i>
+                    </button>` : ''}
+                </div>
+            </td>
+
+            <!-- 4. Customer Name -->
+            <td data-col="customerName" class="py-3 px-3.5 font-bold text-slate-900 whitespace-nowrap max-w-[240px] truncate" title="${escapeHtml(order.customerName)}">
+                <div class="inline-flex items-center gap-1.5 group/copy max-w-full">
+                    <span class="truncate select-text">${escapeHtml(order.customerName)}</span>
+                    ${order.customerName && order.customerName !== '-' ? `
+                    <button type="button" onclick="event.stopPropagation(); copyTextToClipboard('${escapeHtml(order.customerName)}', 'Customer Name')" class="copy-btn opacity-0 group-hover/copy:opacity-100 p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 transition cursor-pointer flex-shrink-0" title="Copy Customer Name">
+                        <i data-lucide="copy" class="w-3 h-3"></i>
+                    </button>` : ''}
+                </div>
+            </td>
+
+            <!-- 5. City/Province -->
+            <td data-col="cityProvince" class="py-3 px-3.5 text-slate-700 whitespace-nowrap">
+                <span class="inline-flex items-center gap-1">
+                    <i data-lucide="map-pin" class="w-3 h-3 text-red-500"></i>
+                    <span>${escapeHtml(order.cityProvince || "-")}</span>
+                </span>
+            </td>
+
+            <!-- 6. Khan -->
+            <td data-col="khan" class="py-3 px-3.5 text-slate-700 font-medium whitespace-nowrap">
+                ${escapeHtml(order.khan || "-")}
+            </td>
+
+            <!-- 7. Packing List# -->
+            <td data-col="packingList" class="py-3 px-3.5 font-mono text-slate-700 font-medium whitespace-nowrap">
+                <div class="inline-flex items-center gap-1.5 group/copy">
+                    <span class="select-text">${escapeHtml(order.packingListNumber || "-")}</span>
+                    ${order.packingListNumber && order.packingListNumber !== '-' ? `
+                    <button type="button" onclick="event.stopPropagation(); copyTextToClipboard('${escapeHtml(order.packingListNumber)}', 'Packing List#')" class="copy-btn opacity-0 group-hover/copy:opacity-100 p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 transition cursor-pointer flex-shrink-0" title="Copy Packing List#">
+                        <i data-lucide="copy" class="w-3 h-3"></i>
+                    </button>` : ''}
+                </div>
+            </td>
+
+            <!-- 8. Invoice# -->
+            <td data-col="invoiceNumber" class="py-3 px-3.5 font-mono text-slate-800 font-medium whitespace-nowrap">
+                <div class="inline-flex items-center gap-1.5 group/copy">
+                    <span class="select-text">${escapeHtml(order.invoiceNumber || "-")}</span>
+                    ${order.invoiceNumber && order.invoiceNumber !== '-' ? `
+                    <button type="button" onclick="event.stopPropagation(); copyTextToClipboard('${escapeHtml(order.invoiceNumber)}', 'Invoice#')" class="copy-btn opacity-0 group-hover/copy:opacity-100 p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 transition cursor-pointer flex-shrink-0" title="Copy Invoice#">
+                        <i data-lucide="copy" class="w-3 h-3"></i>
+                    </button>` : ''}
+                </div>
+            </td>
+
+            <!-- 9. Invoice Amount -->
+            <td data-col="invoiceAmount" class="py-3 px-3.5 text-right font-bold text-emerald-700 font-mono whitespace-nowrap">
+                ${order.currency === "USD" ? "$" : "៛"}${Number(order.invoiceAmount || 0).toLocaleString()}
+            </td>
+
+            <!-- 10. Total Package# -->
+            <td data-col="totalPackage" class="py-3 px-3.5 whitespace-nowrap">
+                ${hasOrderTotalPackage(order) ? `
+                    <span class="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-bold text-xs">
+                        ${order.totalPackage} ${escapeHtml(order.packageUnit || "")}
+                    </span>
+                ` : '<span class="text-slate-300 font-semibold">-</span>'}
+            </td>
+
+            <!-- 11. BU -->
+            <td data-col="bu" class="py-3 px-3.5 text-slate-700 whitespace-nowrap max-w-[180px] truncate" title="${escapeHtml(order.bu || "-")}">
+                <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 font-medium text-xs">
+                    ${escapeHtml(order.bu || "-")}
+                </span>
+            </td>
+
+            <!-- 12. Document Type -->
+            <td data-col="documentType" class="py-3 px-3.5 whitespace-nowrap max-w-[160px] truncate" title="${escapeHtml(order.documentType || "-")}">
+                ${renderDocumentTypeBadge(order.documentType || "-")}
+            </td>
+
+            <!-- Created by -->
+            <td data-col="createdBy" class="py-3 px-3.5 text-slate-700 whitespace-nowrap text-xs">
+                ${order.createdBy ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-medium"><i data-lucide="user" class="w-3 h-3 text-blue-500"></i>${escapeHtml(order.createdBy)}</span>` : '<span class="text-slate-300">-</span>'}
+            </td>
+
+            <!-- Picker by -->
+            <td data-col="pickerBy" class="py-3 px-3.5 text-slate-700 whitespace-nowrap text-xs">
+                ${order.pickerBy ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 font-medium"><i data-lucide="package" class="w-3 h-3 text-amber-500"></i>${escapeHtml(order.pickerBy)}</span>` : '<span class="text-slate-300">-</span>'}
+            </td>
+
+            <!-- Checker by -->
+            <td data-col="checkerBy" class="py-3 px-3.5 text-slate-700 whitespace-nowrap text-xs">
+                ${order.checkerBy ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-medium"><i data-lucide="clipboard-check" class="w-3 h-3 text-purple-500"></i>${escapeHtml(order.checkerBy)}</span>` : '<span class="text-slate-300">-</span>'}
+            </td>
+
+            <!-- Delivery by -->
+            <td data-col="deliveryBy" class="py-3 px-3.5 text-slate-700 whitespace-nowrap text-xs">
+                ${order.deliveryBy ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 font-medium"><i data-lucide="truck" class="w-3 h-3 text-sky-500"></i>${escapeHtml(order.deliveryBy)}</span>` : '<span class="text-slate-300">-</span>'}
+            </td>
+
+            <!-- 13. Special Notes -->
+            <td data-col="specialNotes" class="py-3 px-3.5 text-slate-600 whitespace-nowrap max-w-[200px] truncate italic" title="${escapeHtml(order.specialNotes || "គ្មាន")}">
+                ${order.specialNotes ? escapeHtml(order.specialNotes) : '<span class="text-slate-300 not-italic">-</span>'}
+            </td>
+
+            <!-- 13.1 Payment Receipt -->
+            <td data-col="paymentReceipt" class="py-3 px-3.5 whitespace-nowrap">
+                ${renderPaymentReceiptBadge(order)}
+            </td>
+
+            <!-- 13.2 Delivery Notes -->
+            <td data-col="deliveryNotes" class="py-3 px-3.5 text-slate-600 whitespace-nowrap max-w-[200px] truncate font-mono text-[11px]" title="${escapeHtml(order.deliveryNotes || "គ្មាន")}">
+                ${order.deliveryNotes ? escapeHtml(order.deliveryNotes.replace(/\r?\n/g, ' | ')) : '<span class="text-slate-300 font-sans not-italic">-</span>'}
+            </td>
+
+            <!-- 14. Process Timeline (4 Stages) -->
+            <td data-col="processTimeline" class="py-3 px-3.5 text-center whitespace-nowrap">
+                ${stageProgress}
+            </td>
+
+            <!-- 15. Actions -->
+            <td data-col="actions" class="py-3 px-3.5 text-right whitespace-nowrap" onclick="event.stopPropagation()">
+                <div class="flex items-center justify-end gap-1.5">
+                    <button onclick="event.stopPropagation(); viewOrderDetails('${escapeHtml(order.soNumber)}')" class="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition" title="មើលព័ត៌មានលម្អិត (View Details)">
+                        <i data-lucide="eye" class="w-4 h-4"></i>
+                    </button>
+                    <button onclick="event.stopPropagation(); openEditOrderModal('${escapeHtml(order.soNumber)}')" class="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition" title="កែប្រែទិន្នន័យ (Edit Order)">
+                        <i data-lucide="edit-3" class="w-4 h-4"></i>
+                    </button>
+                    <button onclick="event.stopPropagation(); quickActionNavigate('${escapeHtml(order.soNumber)}')" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 transition flex items-center gap-1 shadow-xs">
+                        <span>ដំណើរការ</span>
+                        <i data-lucide="arrow-right" class="w-3 h-3"></i>
+                    </button>
+                </div>
+            </td>
+        </tr>
+    `;
+}
+
 // Render Dashboard Table (with 10 items per page pagination)
 function renderDashboardTable() {
+    const dashSection = document.getElementById("dashboardOrdersTableSection");
+    const splitSection = document.getElementById("deliverySplitTablesSection");
+    if (AppState.currentTab === "delivery") {
+        if (dashSection) dashSection.classList.add("hidden");
+        if (splitSection) splitSection.classList.remove("hidden");
+        renderDeliverySplitTables();
+        return;
+    } else {
+        if (dashSection) dashSection.classList.remove("hidden");
+        if (splitSection) splitSection.classList.add("hidden");
+    }
+
     const tbody = document.getElementById("ordersTableBody");
     if (!tbody) return;
 
@@ -4749,7 +5017,7 @@ function renderDashboardTable() {
     if (totalOrders === 0) {
         tbody.innerHTML = `
             <tr>
-                <td colspan="19" class="text-center py-12 text-slate-400">
+                <td colspan="21" class="text-center py-12 text-slate-400">
                     <i data-lucide="package-search" class="w-12 h-12 mx-auto stroke-1 mb-2"></i>
                     <p class="font-medium">មិនមានទិន្នន័យ Order ដែលត្រូវនឹងលក្ខខណ្ឌស្វែងរកទេ</p>
                 </td>
@@ -4764,180 +5032,15 @@ function renderDashboardTable() {
     const endIndex = Math.min(startIndex + pageSize, totalOrders);
     const pageOrders = filtered.slice(startIndex, endIndex);
 
-    tbody.innerHTML = pageOrders.map(order => {
-        const badgeInfo = getStatusBadgeInfo(order);
-        const stageProgress = getStageProgressHtml(order);
-        const isHighlighted = AppState.highlightedOrders && AppState.highlightedOrders.has(order.soNumber);
-
-        return `
-            <tr id="row-order-${escapeHtml(order.soNumber)}"
-                data-so="${escapeHtml(order.soNumber)}"
-                onclick="toggleOrderRowHighlight('${escapeHtml(order.soNumber)}', event)"
-                class="order-table-row transition-all border-b border-slate-100 text-xs cursor-pointer ${isHighlighted ? 'order-row-highlighted' : 'hover:bg-slate-50/80'}"
-                title="ចុចដើម្បី Highlight (ចុច Shift ឬ Ctrl ដើម្បីជ្រើសរើសច្រើន Multi-select)">
-                <!-- 1. Status -->
-                <td data-col="status" class="py-3 px-3.5 text-center whitespace-nowrap">
-                    <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold ${badgeInfo.class}">
-                        ${badgeInfo.text}
-                    </span>
-                </td>
-
-                <!-- 2. Column Date (Date & Time) -->
-                <td data-col="datetime" class="py-3 px-3.5 font-mono text-slate-600 font-medium whitespace-nowrap">
-                    ${formatDateTimeDisplay(order.timestamp)}
-                </td>
-
-                <!-- 3. SO# -->
-                <td data-col="soNumber" class="py-3 px-3.5 font-bold text-blue-700 tracking-wide font-mono whitespace-nowrap">
-                    <div class="inline-flex items-center gap-1.5 group/copy">
-                        <span class="cursor-pointer hover:underline select-text" onclick="event.stopPropagation(); viewOrderDetails('${escapeHtml(order.soNumber)}')" title="ចុចដើម្បីមើលព័ត៌មានលម្អិត">
-                            ${escapeHtml(order.soNumber)}
-                        </span>
-                        ${order.soNumber && order.soNumber !== '-' ? `
-                        <button type="button" onclick="event.stopPropagation(); copyTextToClipboard('${escapeHtml(order.soNumber)}', 'SO#')" class="copy-btn opacity-0 group-hover/copy:opacity-100 p-0.5 rounded hover:bg-blue-100/80 text-blue-500 hover:text-blue-700 transition cursor-pointer flex-shrink-0" title="Copy SO#: ${escapeHtml(order.soNumber)}">
-                            <i data-lucide="copy" class="w-3 h-3"></i>
-                        </button>` : ''}
-                    </div>
-                </td>
-
-                <!-- 4. Customer Name -->
-                <td data-col="customerName" class="py-3 px-3.5 font-bold text-slate-900 whitespace-nowrap max-w-[240px] truncate" title="${escapeHtml(order.customerName)}">
-                    <div class="inline-flex items-center gap-1.5 group/copy max-w-full">
-                        <span class="truncate select-text">${escapeHtml(order.customerName)}</span>
-                        ${order.customerName && order.customerName !== '-' ? `
-                        <button type="button" onclick="event.stopPropagation(); copyTextToClipboard('${escapeHtml(order.customerName)}', 'Customer Name')" class="copy-btn opacity-0 group-hover/copy:opacity-100 p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 transition cursor-pointer flex-shrink-0" title="Copy Customer Name">
-                            <i data-lucide="copy" class="w-3 h-3"></i>
-                        </button>` : ''}
-                    </div>
-                </td>
-
-                <!-- 5. City/Province -->
-                <td data-col="cityProvince" class="py-3 px-3.5 text-slate-700 whitespace-nowrap">
-                    <span class="inline-flex items-center gap-1">
-                        <i data-lucide="map-pin" class="w-3 h-3 text-red-500"></i>
-                        <span>${escapeHtml(order.cityProvince || "-")}</span>
-                    </span>
-                </td>
-
-                <!-- 6. Khan -->
-                <td data-col="khan" class="py-3 px-3.5 text-slate-700 font-medium whitespace-nowrap">
-                    ${escapeHtml(order.khan || "-")}
-                </td>
-
-                <!-- 7. Packing List# -->
-                <td data-col="packingList" class="py-3 px-3.5 font-mono text-slate-700 font-medium whitespace-nowrap">
-                    <div class="inline-flex items-center gap-1.5 group/copy">
-                        <span class="select-text">${escapeHtml(order.packingListNumber || "-")}</span>
-                        ${order.packingListNumber && order.packingListNumber !== '-' ? `
-                        <button type="button" onclick="event.stopPropagation(); copyTextToClipboard('${escapeHtml(order.packingListNumber)}', 'Packing List#')" class="copy-btn opacity-0 group-hover/copy:opacity-100 p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 transition cursor-pointer flex-shrink-0" title="Copy Packing List#">
-                            <i data-lucide="copy" class="w-3 h-3"></i>
-                        </button>` : ''}
-                    </div>
-                </td>
-
-                <!-- 8. Invoice# -->
-                <td data-col="invoiceNumber" class="py-3 px-3.5 font-mono text-slate-800 font-medium whitespace-nowrap">
-                    <div class="inline-flex items-center gap-1.5 group/copy">
-                        <span class="select-text">${escapeHtml(order.invoiceNumber || "-")}</span>
-                        ${order.invoiceNumber && order.invoiceNumber !== '-' ? `
-                        <button type="button" onclick="event.stopPropagation(); copyTextToClipboard('${escapeHtml(order.invoiceNumber)}', 'Invoice#')" class="copy-btn opacity-0 group-hover/copy:opacity-100 p-0.5 rounded hover:bg-slate-200/80 text-slate-400 hover:text-slate-700 transition cursor-pointer flex-shrink-0" title="Copy Invoice#">
-                            <i data-lucide="copy" class="w-3 h-3"></i>
-                        </button>` : ''}
-                    </div>
-                </td>
-
-                <!-- 9. Invoice Amount -->
-                <td data-col="invoiceAmount" class="py-3 px-3.5 text-right font-bold text-emerald-700 font-mono whitespace-nowrap">
-                    ${order.currency === "USD" ? "$" : "៛"}${Number(order.invoiceAmount || 0).toLocaleString()}
-                </td>
-
-                <!-- 10. Total Package# -->
-                <td data-col="totalPackage" class="py-3 px-3.5 whitespace-nowrap">
-                    ${hasOrderTotalPackage(order) ? `
-                        <span class="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-bold text-xs">
-                            ${order.totalPackage} ${escapeHtml(order.packageUnit || "")}
-                        </span>
-                    ` : '<span class="text-slate-300 font-semibold">-</span>'}
-                </td>
-
-                <!-- 11. BU -->
-                <td data-col="bu" class="py-3 px-3.5 text-slate-700 whitespace-nowrap max-w-[180px] truncate" title="${escapeHtml(order.bu || "-")}">
-                    <span class="px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 font-medium text-xs">
-                        ${escapeHtml(order.bu || "-")}
-                    </span>
-                </td>
-
-                <!-- 12. Document Type -->
-                <td data-col="documentType" class="py-3 px-3.5 whitespace-nowrap max-w-[160px] truncate" title="${escapeHtml(order.documentType || "-")}">
-                    ${renderDocumentTypeBadge(order.documentType || "-")}
-                </td>
-
-                <!-- Created by -->
-                <td data-col="createdBy" class="py-3 px-3.5 text-slate-700 whitespace-nowrap text-xs">
-                    ${order.createdBy ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-medium"><i data-lucide="user" class="w-3 h-3 text-blue-500"></i>${escapeHtml(order.createdBy)}</span>` : '<span class="text-slate-300">-</span>'}
-                </td>
-
-                <!-- Picker by -->
-                <td data-col="pickerBy" class="py-3 px-3.5 text-slate-700 whitespace-nowrap text-xs">
-                    ${order.pickerBy ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 font-medium"><i data-lucide="package" class="w-3 h-3 text-amber-500"></i>${escapeHtml(order.pickerBy)}</span>` : '<span class="text-slate-300">-</span>'}
-                </td>
-
-                <!-- Checker by -->
-                <td data-col="checkerBy" class="py-3 px-3.5 text-slate-700 whitespace-nowrap text-xs">
-                    ${order.checkerBy ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-medium"><i data-lucide="clipboard-check" class="w-3 h-3 text-purple-500"></i>${escapeHtml(order.checkerBy)}</span>` : '<span class="text-slate-300">-</span>'}
-                </td>
-
-                <!-- Delivery by -->
-                <td data-col="deliveryBy" class="py-3 px-3.5 text-slate-700 whitespace-nowrap text-xs">
-                    ${order.deliveryBy ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 font-medium"><i data-lucide="truck" class="w-3 h-3 text-sky-500"></i>${escapeHtml(order.deliveryBy)}</span>` : '<span class="text-slate-300">-</span>'}
-                </td>
-
-                <!-- 13. Special Notes -->
-                <td data-col="specialNotes" class="py-3 px-3.5 text-slate-600 whitespace-nowrap max-w-[200px] truncate italic" title="${escapeHtml(order.specialNotes || "គ្មាន")}">
-                    ${order.specialNotes ? escapeHtml(order.specialNotes) : '<span class="text-slate-300 not-italic">-</span>'}
-                </td>
-
-                <!-- 13.1 Payment Receipt -->
-                <td data-col="paymentReceipt" class="py-3 px-3.5 whitespace-nowrap">
-                    ${renderPaymentReceiptBadge(order)}
-                </td>
-
-                <!-- 13.2 Delivery Notes -->
-                <td data-col="deliveryNotes" class="py-3 px-3.5 text-slate-600 whitespace-nowrap max-w-[200px] truncate font-mono text-[11px]" title="${escapeHtml(order.deliveryNotes || "គ្មាន")}">
-                    ${order.deliveryNotes ? escapeHtml(order.deliveryNotes.replace(/\r?\n/g, ' | ')) : '<span class="text-slate-300 font-sans not-italic">-</span>'}
-                </td>
-
-                <!-- 14. Process Timeline (4 Stages) -->
-                <td data-col="processTimeline" class="py-3 px-3.5 text-center whitespace-nowrap">
-                    ${stageProgress}
-                </td>
-
-                <!-- 15. Actions -->
-                <td data-col="actions" class="py-3 px-3.5 text-right whitespace-nowrap" onclick="event.stopPropagation()">
-                    <div class="flex items-center justify-end gap-1.5">
-                        <button onclick="event.stopPropagation(); viewOrderDetails('${escapeHtml(order.soNumber)}')" class="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition" title="មើលព័ត៌មានលម្អិត (View Details)">
-                            <i data-lucide="eye" class="w-4 h-4"></i>
-                        </button>
-                        <button onclick="event.stopPropagation(); openEditOrderModal('${escapeHtml(order.soNumber)}')" class="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 transition" title="កែប្រែទិន្នន័យ (Edit Order)">
-                            <i data-lucide="edit-3" class="w-4 h-4"></i>
-                        </button>
-                        <button onclick="event.stopPropagation(); quickActionNavigate('${escapeHtml(order.soNumber)}')" class="px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 transition flex items-center gap-1 shadow-xs">
-                            <span>ដំណើរការ</span>
-                            <i data-lucide="arrow-right" class="w-3 h-3"></i>
-                        </button>
-                    </div>
-                </td>
-            </tr>
-        `;
-    }).join("");
+    tbody.innerHTML = pageOrders.map(order => renderMasterOrderRowHtml(order, "row-order-")).join("");
 
     renderTablePagination(totalOrders, totalPages, startIndex + 1, endIndex);
     lucide.createIcons();
 }
 
-// Render Table Pagination Controls (10 Orders Per Page)
-function renderTablePagination(totalOrders, totalPages, startIdx, endIdx) {
-    const container = document.getElementById("tablePaginationContainer");
+// Shared Pagination Renderer
+function renderGenericPagination(containerId, totalOrders, totalPages, startIdx, endIdx, currentPage, pageSize, pageCallPrefix) {
+    const container = document.getElementById(containerId);
     if (!container) return;
 
     if (totalOrders === 0) {
@@ -4946,14 +5049,11 @@ function renderTablePagination(totalOrders, totalPages, startIdx, endIdx) {
     }
     container.classList.remove("hidden");
 
-    const currentPage = AppState.tableCurrentPage;
     const rangeText = `${startIdx} - ${endIdx}`;
-
-    // Previous Button
     const prevDisabled = currentPage <= 1;
     let pageButtonsHtml = `
         <button type="button" 
-            onclick="changeTablePage(${currentPage - 1})"
+            onclick="${pageCallPrefix}(${currentPage - 1})"
             ${prevDisabled ? "disabled" : ""}
             class="px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold flex items-center gap-1 transition ${prevDisabled ? 'opacity-40 cursor-not-allowed bg-slate-100 text-slate-400' : 'bg-white hover:bg-slate-50 text-slate-700 active:scale-95 cursor-pointer shadow-2xs'}"
             title="ទំព័រមុន (Previous Page)">
@@ -4962,7 +5062,6 @@ function renderTablePagination(totalOrders, totalPages, startIdx, endIdx) {
         </button>
     `;
 
-    // Numeric page buttons
     let pages = [];
     if (totalPages <= 7) {
         for (let i = 1; i <= totalPages; i++) pages.push(i);
@@ -4985,7 +5084,7 @@ function renderTablePagination(totalOrders, totalPages, startIdx, endIdx) {
             const isActive = p === currentPage;
             pageButtonsHtml += `
                 <button type="button" 
-                    onclick="changeTablePage(${p})"
+                    onclick="${pageCallPrefix}(${p})"
                     class="w-7 h-7 sm:w-8 sm:h-8 rounded-xl text-xs font-bold transition flex items-center justify-center cursor-pointer ${isActive ? 'bg-blue-600 text-white shadow-xs' : 'bg-white hover:bg-slate-100 text-slate-700 border border-slate-200/90 active:scale-95 shadow-2xs'}">
                     ${p}
                 </button>
@@ -4993,11 +5092,10 @@ function renderTablePagination(totalOrders, totalPages, startIdx, endIdx) {
         }
     });
 
-    // Next Button
     const nextDisabled = currentPage >= totalPages;
     pageButtonsHtml += `
         <button type="button" 
-            onclick="changeTablePage(${currentPage + 1})"
+            onclick="${pageCallPrefix}(${currentPage + 1})"
             ${nextDisabled ? "disabled" : ""}
             class="px-2.5 sm:px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-semibold flex items-center gap-1 transition ${nextDisabled ? 'opacity-40 cursor-not-allowed bg-slate-100 text-slate-400' : 'bg-white hover:bg-slate-50 text-slate-700 active:scale-95 cursor-pointer shadow-2xs'}"
             title="ទំព័របន្ទាប់ (Next Page)">
@@ -5014,12 +5112,26 @@ function renderTablePagination(totalOrders, totalPages, startIdx, endIdx) {
             <span class="font-bold text-blue-700 px-2 py-0.5 rounded-lg bg-blue-50 border border-blue-200/70 shadow-2xs">${totalOrders}</span>
             <span>Orders</span>
             <span class="text-slate-300 mx-0.5 hidden md:inline">|</span>
-            <span class="hidden md:inline text-slate-400">ទំព័រ <b class="text-slate-800">${currentPage}</b> / <b>${totalPages}</b> (10 Orders / Page)</span>
+            <span class="hidden md:inline text-slate-400">ទំព័រ <b class="text-slate-800">${currentPage}</b> / <b>${totalPages}</b> (${pageSize} Orders / Page)</span>
         </div>
         <div class="flex items-center gap-1 sm:gap-1.5 flex-wrap justify-center sm:justify-end">
             ${pageButtonsHtml}
         </div>
     `;
+}
+
+// Render Table Pagination Controls (10 Orders Per Page)
+function renderTablePagination(totalOrders, totalPages, startIdx, endIdx) {
+    renderGenericPagination(
+        "tablePaginationContainer",
+        totalOrders,
+        totalPages,
+        startIdx,
+        endIdx,
+        AppState.tableCurrentPage,
+        AppState.tablePageSize || 10,
+        "changeTablePage"
+    );
 }
 window.renderTablePagination = renderTablePagination;
 
@@ -5047,14 +5159,29 @@ function changeTablePage(page) {
 }
 window.changeTablePage = changeTablePage;
 
-// Set Dashboard Date & Time Sort Explicitly ("asc" or "desc")
+// Track which table opened the shared Date & Time sort dropdown ('dashboard', 'deliveryT1', 'deliveryT2')
+let activeDashboardDateMenuTarget = "dashboard";
+
+// Set Dashboard / Delivery Split Date & Time Sort Explicitly ("asc" or "desc")
 function setDashboardDateTimeSort(direction) {
-    AppState.dashboardSortColumn = "datetime";
-    AppState.dashboardSortDirection = (direction === "asc" || direction === "ascend" || direction === "a-z") ? "asc" : "desc";
-    AppState.tableCurrentPage = 1;
+    const cleanDir = (direction === "asc" || direction === "ascend" || direction === "a-z") ? "asc" : "desc";
+    if (activeDashboardDateMenuTarget === "deliveryT1") {
+        AppState.deliverySplit.t1SortDirection = cleanDir;
+        AppState.deliverySplit.t1Page = 1;
+        renderDeliverySplitSingleTable("t1");
+    } else if (activeDashboardDateMenuTarget === "deliveryT2") {
+        AppState.deliverySplit.t2SortDirection = cleanDir;
+        AppState.deliverySplit.t2Page = 1;
+        renderDeliverySplitSingleTable("t2");
+    } else {
+        AppState.dashboardSortColumn = "datetime";
+        AppState.dashboardSortDirection = cleanDir;
+        AppState.tableCurrentPage = 1;
+        renderDashboardTable();
+    }
 
     // Sync checkmark indicators in dropdown
-    const isAsc = (AppState.dashboardSortDirection === "asc");
+    const isAsc = (cleanDir === "asc");
     const optAsc = document.getElementById("dashboardMenuOptAsc");
     const optDesc = document.getElementById("dashboardMenuOptDesc");
     const checkAsc = document.getElementById("dashboardMenuCheckAsc");
@@ -5073,24 +5200,35 @@ function setDashboardDateTimeSort(direction) {
             if (checkAsc) checkAsc.classList.add("hidden");
         }
     }
-
-    renderDashboardTable();
 }
 window.setDashboardDateTimeSort = setDashboardDateTimeSort;
 
-// Toggle Dashboard Date & Time Excel-style Dropdown Menu (ដូច SO Date ក្នុងរូបទី២)
-function toggleDashboardDateTimeMenu(event) {
+// Toggle Dashboard Date & Time Excel-style Dropdown Menu (Supports Dashboard & Delivery Split Tables)
+function toggleDashboardDateTimeMenu(event, targetKey = "dashboard") {
     if (event) {
         event.stopPropagation();
         event.preventDefault();
     }
     const menu = document.getElementById("dashboardDateTimeDropdownMenu");
     if (!menu) return;
-    const btn = document.getElementById("dashboardDateTimeDropdownBtn") || document.getElementById("dashboardThDateTime");
 
-    if (menu.classList.contains("hidden")) {
-        // Sync active checkmarks and highlight in dropdown
-        const isAsc = (AppState.dashboardSortDirection === "asc");
+    const prevTarget = activeDashboardDateMenuTarget;
+    activeDashboardDateMenuTarget = targetKey || "dashboard";
+
+    const btnId = targetKey === "deliveryT1"
+        ? "deliveryT1DateTimeDropdownBtn"
+        : (targetKey === "deliveryT2" ? "deliveryT2DateTimeDropdownBtn" : "dashboardDateTimeDropdownBtn");
+    const thId = targetKey === "deliveryT1"
+        ? "deliveryT1ThDateTime"
+        : (targetKey === "deliveryT2" ? "deliveryT2ThDateTime" : "dashboardThDateTime");
+    const btn = document.getElementById(btnId) || document.getElementById(thId);
+
+    const isOpening = menu.classList.contains("hidden") || prevTarget !== activeDashboardDateMenuTarget;
+    if (isOpening) {
+        const curDir = targetKey === "deliveryT1"
+            ? AppState.deliverySplit.t1SortDirection
+            : (targetKey === "deliveryT2" ? AppState.deliverySplit.t2SortDirection : AppState.dashboardSortDirection);
+        const isAsc = (curDir === "asc");
         const optAsc = document.getElementById("dashboardMenuOptAsc");
         const optDesc = document.getElementById("dashboardMenuOptDesc");
         const checkAsc = document.getElementById("dashboardMenuCheckAsc");
@@ -5113,7 +5251,7 @@ function toggleDashboardDateTimeMenu(event) {
         // Dynamically position dropdown menu right below Date & Time column header
         if (btn) {
             const btnRect = btn.getBoundingClientRect();
-            const th = document.getElementById("dashboardThDateTime");
+            const th = document.getElementById(thId);
             const thRect = th ? th.getBoundingClientRect() : btnRect;
 
             menu.style.position = "fixed";
@@ -5153,6 +5291,531 @@ function selectDashboardSortDirection(direction, event) {
     setDashboardDateTimeSort(direction);
 }
 window.selectDashboardSortDirection = selectDashboardSortDirection;
+
+// =============================================================
+// 4. DELIVERY TO CUSTOMER - SPLIT 2 TABLES (WAITING DELIVERY & DELIVERING)
+// =============================================================
+function getMasterTableHeadHtml(targetKey = "dashboard") {
+    const thId = targetKey === "deliveryT1"
+        ? "deliveryT1ThDateTime"
+        : (targetKey === "deliveryT2" ? "deliveryT2ThDateTime" : "dashboardThDateTime");
+    const btnId = targetKey === "deliveryT1"
+        ? "deliveryT1DateTimeDropdownBtn"
+        : (targetKey === "deliveryT2" ? "deliveryT2DateTimeDropdownBtn" : "dashboardDateTimeDropdownBtn");
+
+    return `
+        <tr class="bg-slate-100/80 text-slate-700 font-bold border-b border-slate-200 text-xs tracking-tight">
+            <th data-col="status" class="py-3.5 px-3.5 text-center">Status</th>
+            <th data-col="datetime" class="py-3.5 px-3.5 whitespace-nowrap select-none group" id="${thId}">
+                <div class="inline-flex items-center gap-1.5 font-bold text-slate-700">
+                    <span class="cursor-pointer hover:text-indigo-600 transition" onclick="toggleDashboardDateTimeMenu(event, '${targetKey}')">Date & Time</span>
+                    <button type="button"
+                        id="${btnId}"
+                        onclick="toggleDashboardDateTimeMenu(event, '${targetKey}')"
+                        class="inline-flex items-center justify-center w-6 h-6 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 hover:text-indigo-600 shadow-2xs transition active:scale-95 cursor-pointer ml-0.5"
+                        title="ចុចសញ្ញាព្រួញចុះដើម្បីជ្រើសរើស Sort A to Z / Sort Z to A">
+                        <i data-lucide="chevron-down" class="w-3.5 h-3.5"></i>
+                    </button>
+                </div>
+            </th>
+            <th data-col="soNumber" class="py-3.5 px-3.5 text-blue-700 font-mono">SO#</th>
+            <th data-col="customerName" class="py-3.5 px-3.5">Customer Name</th>
+            <th data-col="cityProvince" class="py-3.5 px-3.5">City / Province</th>
+            <th data-col="khan" class="py-3.5 px-3.5">Khan / District</th>
+            <th data-col="packingList" class="py-3.5 px-3.5">Packing List#</th>
+            <th data-col="invoiceNumber" class="py-3.5 px-3.5">Invoice#</th>
+            <th data-col="invoiceAmount" class="py-3.5 px-3.5 text-right">Invoice Amount</th>
+            <th data-col="totalPackage" class="py-3.5 px-3.5">Total Package</th>
+            <th data-col="bu" class="py-3.5 px-3.5">BU</th>
+            <th data-col="documentType" class="py-3.5 px-3.5">Document Type</th>
+            <th data-col="createdBy" class="py-3.5 px-3.5">Created by</th>
+            <th data-col="pickerBy" class="py-3.5 px-3.5">Picker by</th>
+            <th data-col="checkerBy" class="py-3.5 px-3.5">Checker by</th>
+            <th data-col="deliveryBy" class="py-3.5 px-3.5">Delivery by</th>
+            <th data-col="specialNotes" class="py-3.5 px-3.5">Special Notes</th>
+            <th data-col="paymentReceipt" class="py-3.5 px-3.5">Payment Receipt</th>
+            <th data-col="deliveryNotes" class="py-3.5 px-3.5">Delivery Notes</th>
+            <th data-col="processTimeline" class="py-3.5 px-3.5 text-center">Process Timeline</th>
+            <th data-col="actions" class="py-3.5 px-3.5 text-right">Actions</th>
+        </tr>
+    `;
+}
+
+function buildDeliverySplitToolbarHtml(tableKey) {
+    const isT1 = tableKey === "t1";
+    const prefix = isT1 ? "deliveryT1" : "deliveryT2";
+    const cardDisplayTitle = isT1 ? "1. Waiting Delivery" : "2. Delivering";
+    const statusOptionsHtml = isT1
+        ? `<option value="WAITING_DELIVERY">Waiting Delivery</option>`
+        : `
+            <option value="DELIVERING">Delivering (ទាំងអស់)</option>
+            <option value="DELIVERY_1ST">Delivering (លើកទី១)</option>
+            <option value="DELIVERY_2ND">2nd Delivering (លើកទី២)</option>
+            <option value="DELIVERY_3RD">3rd Delivering (លើកទី៣)</option>
+        `;
+
+    return `
+        <div class="relative w-full lg:flex-1 lg:min-w-[140px]">
+            <i data-lucide="search" class="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2"></i>
+            <input type="text" id="${prefix}SearchInput" placeholder="ស្វែងរកតាម SO#, អតិថិជន, BU..." class="w-full pl-8 sm:pl-9 pr-12 sm:pr-16 py-1.5 sm:py-2 text-xs bg-slate-50/80 hover:bg-slate-50 focus:bg-white border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition font-medium">
+            <div class="absolute right-1.5 sm:right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
+                <button type="button" onclick="openQrScannerModal('${prefix}SearchInput', 'ស្វែងរក Order (${cardDisplayTitle})')" class="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition cursor-pointer" title="ស្កេន QR / Barcode ស្វែងរក">
+                    <i data-lucide="scan-line" class="w-3.5 h-3.5"></i>
+                </button>
+                <div class="hidden sm:flex items-center gap-0.5 text-[9px] font-bold text-slate-400 bg-white border border-slate-200 px-1 py-0.5 rounded shadow-2xs select-none">
+                    <span>⌘</span><span>K</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap lg:flex-nowrap shrink-0 w-full lg:w-auto">
+            <select id="${prefix}FilterStatus" class="py-1.5 sm:py-2 px-2 sm:px-2.5 text-xs bg-slate-50 border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-semibold text-slate-700 shadow-2xs w-auto max-w-[130px] sm:max-w-[150px] truncate shrink-0 cursor-pointer">
+                ${statusOptionsHtml}
+            </select>
+
+            <select id="${prefix}FilterBU" class="py-1.5 sm:py-2 px-1.5 sm:px-2 text-xs bg-slate-50 border border-slate-200/90 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-semibold text-slate-700 max-w-[95px] sm:max-w-[110px] xl:max-w-[125px] truncate shadow-2xs shrink-0 cursor-pointer">
+                <option value="ALL">គ្រប់ BU ទាំងអស់</option>
+            </select>
+
+            <!-- Personal Display Dropdown -->
+            <div class="relative z-40 shrink-0" id="${prefix}PersonalDisplayDropdownContainer">
+                <button type="button" id="btn${isT1 ? 'DeliveryT1' : 'DeliveryT2'}PersonalDisplay" onclick="toggleDeliverySplitPersonalDisplayMenu('${tableKey}', event)" class="py-1.5 sm:py-2 px-2 sm:px-2.5 rounded-xl border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs shadow-2xs transition flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer" title="ជ្រើសរើសជួរឈរដើម្បីបង្ហាញ (Customize Columns)">
+                    <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5 text-blue-600"></i>
+                    <span>Personal display</span>
+                    <span id="${prefix}PersonalDisplayCountBadge" class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-blue-50 text-blue-700 font-mono border border-blue-200">21/21</span>
+                    <i data-lucide="chevron-down" class="w-3 h-3 text-slate-400"></i>
+                </button>
+
+                <div id="${prefix}PersonalDisplayMenu" class="hidden absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-80 sm:w-96 max-w-[calc(100vw-1.25rem)] bg-white/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-slate-200 p-3.5 sm:p-4 z-50 space-y-3 ring-1 ring-slate-900/10">
+                    <div class="flex items-center justify-between pb-2 border-b border-slate-100">
+                        <div class="flex items-center gap-2">
+                            <div class="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center">
+                                <i data-lucide="sliders-horizontal" class="w-4 h-4"></i>
+                            </div>
+                            <div>
+                                <div class="flex items-center gap-1.5">
+                                    <h4 class="text-xs font-bold text-slate-800">Personal display</h4>
+                                    <span id="${prefix}PersonalDisplayHeaderBadge" class="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-blue-50 text-blue-700 font-mono border border-blue-200">21/21</span>
+                                </div>
+                                <div class="flex items-center gap-1.5 mt-0.5">
+                                    <span class="text-[10px] text-slate-400">Table:</span>
+                                    <span class="text-[10px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">${cardDisplayTitle}</span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <div class="flex items-center gap-1.5 bg-slate-50 px-2 py-1 rounded-lg border border-slate-100">
+                                <button type="button" onclick="setDeliverySplitPersonalDisplayAll('${tableKey}')" class="text-[11px] font-bold text-blue-600 hover:text-blue-700 cursor-pointer">All</button>
+                                <span class="text-slate-300">|</span>
+                                <button type="button" onclick="resetDeliverySplitPersonalDisplay('${tableKey}')" class="text-[11px] font-bold text-slate-500 hover:text-slate-700 cursor-pointer">Reset</button>
+                            </div>
+                            <button type="button" onclick="closeDeliverySplitPersonalDisplayMenu('${tableKey}')" class="p-1 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition cursor-pointer" title="បិទ (Close)">
+                                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div id="${prefix}ColumnCheckboxesList" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-72 overflow-y-auto pr-1 text-xs"></div>
+
+                    <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-400">
+                        <div class="flex items-center gap-1">
+                            <span>បានជ្រើសរើស:</span>
+                            <span id="${prefix}PersonalDisplayFooterCountBadge" class="text-[11px] font-bold font-mono text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded border border-blue-200">21/21</span>
+                        </div>
+                        <button type="button" onclick="closeDeliverySplitPersonalDisplayMenu('${tableKey}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition cursor-pointer">
+                            រួចរាល់ (Done)
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Highlight Color Dropdown -->
+            <div class="relative z-40 shrink-0" id="${prefix}HighlightDropdownContainer">
+                <button type="button" id="btn${isT1 ? 'DeliveryT1' : 'DeliveryT2'}HighlightColor" onclick="toggleDeliverySplitHighlightMenu('${tableKey}', event)" class="py-1.5 sm:py-2 px-2 sm:px-2.5 rounded-xl border border-slate-200/90 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs shadow-2xs transition flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 cursor-pointer" title="ជ្រើសរើសពណ៌ Highlight សម្រាប់ជួរ Order ក្នុងតារាង">
+                    <span id="${prefix}HighlightColorSwatchPreview" class="w-3 h-3 rounded-full border border-black/15 shadow-2xs inline-block" style="background-color: #eab308;"></span>
+                    <span>Highlight</span>
+                    <span id="${prefix}HighlightCountBadge" class="hidden text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-amber-500 text-white font-mono">0</span>
+                    <i data-lucide="chevron-down" class="w-3 h-3 text-slate-400"></i>
+                </button>
+
+                <div id="${prefix}HighlightMenu" class="hidden absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-72 max-w-[calc(100vw-1.25rem)] bg-white/95 backdrop-blur-xl rounded-2xl shadow-2xl border border-slate-200 p-3.5 sm:p-4 z-50 space-y-3 ring-1 ring-slate-900/10">
+                    <div class="flex items-center justify-between pb-2 border-b border-slate-100">
+                        <div class="flex items-center gap-2">
+                            <div class="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
+                                <i data-lucide="palette" class="w-4 h-4"></i>
+                            </div>
+                            <div>
+                                <h4 class="text-xs font-bold text-slate-800">Highlight Color</h4>
+                                <p class="text-[11px] text-slate-400">ជ្រើសពណ៌សម្រាប់ជួរតារាង</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <button type="button" onclick="clearAllHighlights()" class="text-[11px] font-bold text-slate-400 hover:text-red-600 transition cursor-pointer" title="ដក Highlight ទាំងអស់">
+                                Clear
+                            </button>
+                            <button type="button" onclick="document.getElementById('${prefix}HighlightMenu').classList.add('hidden'); updateActiveDropdownCardZIndex();" class="p-1 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition cursor-pointer" title="បិទ (Close)">
+                                <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="text-[11px] font-medium text-slate-500 mb-2">ពណ៌គំរូ (Presets):</div>
+                        <div class="grid grid-cols-6 gap-2" id="${prefix}PresetColorsList"></div>
+                    </div>
+                    <div class="pt-2 border-t border-slate-100 flex items-center justify-between">
+                        <span class="text-slate-600 font-medium text-xs">ពណ៌ផ្ទាល់ខ្លួន (Custom):</span>
+                        <div class="flex items-center gap-2">
+                            <input type="color" id="${prefix}CustomColorInput" value="#eab308" oninput="onDailyCustomColorChange(event)" class="w-7 h-7 rounded-lg border border-slate-200 cursor-pointer p-0.5 bg-transparent">
+                            <span id="${prefix}CustomColorHex" class="font-mono text-[11px] font-semibold text-slate-600">#EAB308</span>
+                        </div>
+                    </div>
+                    <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-[11px] text-slate-500 text-center">
+                        💡 ចុចលើជួរ Order ណាមួយក្នុងតារាងដើម្បី <b class="text-slate-700">Highlight / ដកពណ៌</b>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Cards View Button -->
+            <button type="button"
+                onclick="switchCurrentTabToCards()"
+                class="py-1.5 sm:py-2 px-2 sm:px-2.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs shadow-2xs transition flex items-center gap-1 sm:gap-1.5 whitespace-nowrap cursor-pointer active:scale-95 shrink-0"
+                title="ប្តូរទៅមើលជា Cards View">
+                <i data-lucide="layout-grid" class="w-3.5 h-3.5 text-indigo-600"></i>
+                <span>Cards View</span>
+            </button>
+
+            <!-- Create New Order Button -->
+            <button type="button" onclick="openCreateOrderModal()" class="btn-gradient-primary py-1.5 sm:py-2 px-2.5 sm:px-3 rounded-xl font-bold text-xs flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shadow-md cursor-pointer active:scale-95 shrink-0" title="បង្កើត Order ថ្មី">
+                <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+                <span>បង្កើត Order ថ្មី</span>
+            </button>
+        </div>
+    `;
+}
+
+function initDeliverySplitSystem() {
+    const t1Bar = document.getElementById("deliveryT1ToolbarBar");
+    const t2Bar = document.getElementById("deliveryT2ToolbarBar");
+    const t1Head = document.getElementById("deliveryT1TableHead");
+    const t2Head = document.getElementById("deliveryT2TableHead");
+
+    if (t1Bar) t1Bar.innerHTML = buildDeliverySplitToolbarHtml("t1");
+    if (t2Bar) t2Bar.innerHTML = buildDeliverySplitToolbarHtml("t2");
+    if (t1Head) t1Head.innerHTML = getMasterTableHeadHtml("deliveryT1");
+    if (t2Head) t2Head.innerHTML = getMasterTableHeadHtml("deliveryT2");
+
+    // Wire search & filter listeners for Table 1 and Table 2
+    const t1Search = document.getElementById("deliveryT1SearchInput");
+    if (t1Search) {
+        t1Search.addEventListener("input", debounce((e) => {
+            AppState.deliverySplit.t1SearchQuery = e.target.value.toLowerCase().trim();
+            AppState.deliverySplit.t1Page = 1;
+            renderDeliverySplitSingleTable("t1");
+        }, 180));
+    }
+
+    const t2Search = document.getElementById("deliveryT2SearchInput");
+    if (t2Search) {
+        t2Search.addEventListener("input", debounce((e) => {
+            AppState.deliverySplit.t2SearchQuery = e.target.value.toLowerCase().trim();
+            AppState.deliverySplit.t2Page = 1;
+            renderDeliverySplitSingleTable("t2");
+        }, 180));
+    }
+
+    const t1Bu = document.getElementById("deliveryT1FilterBU");
+    if (t1Bu) {
+        t1Bu.addEventListener("change", (e) => {
+            AppState.deliverySplit.t1FilterBU = e.target.value || "ALL";
+            AppState.deliverySplit.t1Page = 1;
+            renderDeliverySplitSingleTable("t1");
+        });
+    }
+
+    const t2Bu = document.getElementById("deliveryT2FilterBU");
+    if (t2Bu) {
+        t2Bu.addEventListener("change", (e) => {
+            AppState.deliverySplit.t2FilterBU = e.target.value || "ALL";
+            AppState.deliverySplit.t2Page = 1;
+            renderDeliverySplitSingleTable("t2");
+        });
+    }
+
+    const t2Status = document.getElementById("deliveryT2FilterStatus");
+    if (t2Status) {
+        t2Status.addEventListener("change", (e) => {
+            AppState.deliverySplit.t2FilterStatus = e.target.value || "DELIVERING";
+            AppState.deliverySplit.t2Page = 1;
+            renderDeliverySplitSingleTable("t2");
+        });
+    }
+
+    applyDeliverySplitColumnVisibility("t1");
+    applyDeliverySplitColumnVisibility("t2");
+}
+window.initDeliverySplitSystem = initDeliverySplitSystem;
+
+function matchesDeliverySplitSearchAndBU(order, q, buVal) {
+    if (buVal && buVal !== "ALL" && order.bu !== buVal) return false;
+    if (!q) return true;
+    return (order.soNumber || "").toLowerCase().includes(q) ||
+        (order.timestamp || "").toLowerCase().includes(q) ||
+        (order.customerName || "").toLowerCase().includes(q) ||
+        (order.cityProvince || "").toLowerCase().includes(q) ||
+        (order.khan || "").toLowerCase().includes(q) ||
+        (order.packingListNumber || "").toLowerCase().includes(q) ||
+        (order.invoiceNumber || "").toLowerCase().includes(q) ||
+        String(order.invoiceAmount || "").toLowerCase().includes(q) ||
+        (order.bu || "").toLowerCase().includes(q) ||
+        (order.documentType || "").toLowerCase().includes(q) ||
+        (order.specialNotes || "").toLowerCase().includes(q) ||
+        (order.deliveryNotes || "").toLowerCase().includes(q) ||
+        (order.status || "").toLowerCase().includes(q);
+}
+
+function getFilteredDeliverySplitOrders(tableKey) {
+    const isT1 = tableKey === "t1";
+    const ds = AppState.deliverySplit || {};
+    const q = (isT1 ? ds.t1SearchQuery : ds.t2SearchQuery) || "";
+    const buVal = (isT1 ? ds.t1FilterBU : ds.t2FilterBU) || "ALL";
+    const subStatus = ds.t2FilterStatus || "DELIVERING";
+    const sortDir = (isT1 ? ds.t1SortDirection : ds.t2SortDirection) || "desc";
+
+    const list = AppState.orders.filter(order => {
+        if (isT1) {
+            if (!isOrderWaitingDelivery(order)) return false;
+        } else {
+            if (!isOrderActiveDelivering(order)) return false;
+            const raw = (order.status || "").toLowerCase().trim();
+            const att = Number(order.deliveryAttempts) || 1;
+            if (subStatus === "DELIVERY_1ST") {
+                if (att > 1 || (raw !== "delivering" && raw !== "in delivery")) return false;
+            } else if (subStatus === "DELIVERY_2ND") {
+                if (att !== 2 && raw !== "2nd delivering" && raw !== "2nd delivery") return false;
+            } else if (subStatus === "DELIVERY_3RD") {
+                if (att !== 3 && raw !== "3rd delivering" && raw !== "3rd delivery") return false;
+            }
+        }
+        return matchesDeliverySplitSearchAndBU(order, q, buVal);
+    });
+
+    const factor = sortDir === "asc" ? 1 : -1;
+    list.sort((a, b) => {
+        const timeA = getOrderSoDateTimestamp(a);
+        const timeB = getOrderSoDateTimestamp(b);
+        if (timeA !== timeB) return (timeA - timeB) * factor;
+        return String(a.soNumber || "").localeCompare(String(b.soNumber || ""), undefined, { numeric: true }) * factor;
+    });
+
+    return list;
+}
+
+function renderDeliverySplitSingleTable(tableKey) {
+    const isT1 = tableKey === "t1";
+    const prefix = isT1 ? "deliveryT1" : "deliveryT2";
+    const tbody = document.getElementById(`${prefix}TableBody`);
+    const badgeEl = document.getElementById(`${prefix}BadgeCount`);
+    if (!tbody) return;
+
+    const totalInCategory = AppState.orders.filter(isT1 ? isOrderWaitingDelivery : isOrderActiveDelivering).length;
+    const filtered = getFilteredDeliverySplitOrders(tableKey);
+    const totalOrders = filtered.length;
+
+    if (badgeEl) {
+        badgeEl.textContent = (totalOrders !== totalInCategory)
+            ? `${totalOrders} / ${totalInCategory} Orders`
+            : `${totalOrders} Orders`;
+    }
+
+    const pageSize = (isT1 ? AppState.deliverySplit.t1PageSize : AppState.deliverySplit.t2PageSize) || 10;
+    const totalPages = Math.ceil(totalOrders / pageSize) || 1;
+    let currentPage = (isT1 ? AppState.deliverySplit.t1Page : AppState.deliverySplit.t2Page) || 1;
+    if (currentPage > totalPages) currentPage = totalPages;
+    if (currentPage < 1) currentPage = 1;
+    if (isT1) AppState.deliverySplit.t1Page = currentPage;
+    else AppState.deliverySplit.t2Page = currentPage;
+
+    if (totalOrders === 0) {
+        const emptyTitle = isT1
+            ? "មិនមាន Order កំពុងរង់ចាំដឹកជញ្ជូន (Waiting Delivery) ទេ"
+            : "មិនមាន Order កំពុងដឹកជញ្ជូន (Delivering) ទេ";
+        tbody.innerHTML = `
+            <tr>
+                <td colspan="21" class="text-center py-10 text-slate-400">
+                    <i data-lucide="${isT1 ? 'clock' : 'truck'}" class="w-10 h-10 mx-auto stroke-1 mb-2 text-slate-300"></i>
+                    <p class="font-medium">${emptyTitle}</p>
+                </td>
+            </tr>
+        `;
+        renderGenericPagination(`${prefix}PaginationContainer`, 0, 0, 0, 0, currentPage, pageSize, isT1 ? "changeDeliverySplitT1Page" : "changeDeliverySplitT2Page");
+        lucide.createIcons();
+        return;
+    }
+
+    const startIndex = (currentPage - 1) * pageSize;
+    const endIndex = Math.min(startIndex + pageSize, totalOrders);
+    const pageOrders = filtered.slice(startIndex, endIndex);
+
+    tbody.innerHTML = pageOrders.map(order => renderMasterOrderRowHtml(order, `${prefix}-row-`)).join("");
+
+    renderGenericPagination(
+        `${prefix}PaginationContainer`,
+        totalOrders,
+        totalPages,
+        startIndex + 1,
+        endIndex,
+        currentPage,
+        pageSize,
+        isT1 ? "changeDeliverySplitT1Page" : "changeDeliverySplitT2Page"
+    );
+    applyDeliverySplitColumnVisibility(tableKey);
+    lucide.createIcons();
+}
+
+function renderDeliverySplitTables() {
+    renderDeliverySplitSingleTable("t1");
+    renderDeliverySplitSingleTable("t2");
+}
+window.renderDeliverySplitTables = renderDeliverySplitTables;
+
+function changeDeliverySplitPage(tableKey, page) {
+    const isT1 = tableKey === "t1";
+    const filtered = getFilteredDeliverySplitOrders(tableKey);
+    const pageSize = (isT1 ? AppState.deliverySplit.t1PageSize : AppState.deliverySplit.t2PageSize) || 10;
+    const totalPages = Math.ceil(filtered.length / pageSize) || 1;
+    let target = Number(page) || 1;
+    if (target < 1) target = 1;
+    if (target > totalPages) target = totalPages;
+
+    if (isT1) AppState.deliverySplit.t1Page = target;
+    else AppState.deliverySplit.t2Page = target;
+
+    renderDeliverySplitSingleTable(tableKey);
+    const wrap = document.getElementById(isT1 ? "deliverySplitTable1Wrap" : "deliverySplitTable2Wrap");
+    if (wrap) wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+window.changeDeliverySplitT1Page = (p) => changeDeliverySplitPage("t1", p);
+window.changeDeliverySplitT2Page = (p) => changeDeliverySplitPage("t2", p);
+
+function toggleDeliverySplitCollapse(tableKey) {
+    const isT1 = tableKey === "t1";
+    const prefix = isT1 ? "DeliveryT1" : "DeliveryT2";
+    const body = document.getElementById(`delivery${isT1 ? 'T1' : 'T2'}CollapsibleBody`);
+    const icon = document.getElementById(`iconToggle${prefix}`);
+    const span = document.getElementById(`spanToggle${prefix}`);
+    if (!body) return;
+    const isCollapsed = body.classList.toggle("hidden");
+    if (icon) icon.style.transform = isCollapsed ? "rotate(180deg)" : "rotate(0deg)";
+    if (span) span.textContent = isCollapsed ? "ពង្រីក" : "បង្រួម";
+}
+window.toggleDeliverySplitCollapse = toggleDeliverySplitCollapse;
+
+function renderDeliverySplitPersonalDisplayCheckboxes(tableKey) {
+    const isT1 = tableKey === "t1";
+    const prefix = isT1 ? "deliveryT1" : "deliveryT2";
+    const cardKey = isT1 ? "WAITING_DELIVERY" : "DELIVERING";
+    const listEl = document.getElementById(`${prefix}ColumnCheckboxesList`);
+    if (!listEl) return;
+
+    const prefs = getColumnPrefs(cardKey);
+    applyDeliverySplitColumnVisibility(tableKey, prefs);
+
+    listEl.innerHTML = DASHBOARD_COLUMNS.map(col => {
+        const isChecked = prefs[col.key] !== false;
+        return `
+            <label class="flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-blue-50/70 border ${isChecked ? 'border-slate-200 bg-white text-slate-800' : 'border-slate-100 bg-slate-50/70 text-slate-400 opacity-60'} cursor-pointer select-none transition shadow-2xs">
+                <input type="checkbox" data-col-key="${col.key}" ${isChecked ? "checked" : ""} class="rounded border-slate-300 text-blue-600 focus:ring-blue-500 w-4 h-4 cursor-pointer accent-blue-600">
+                <span class="font-medium text-xs truncate">${col.label}</span>
+            </label>
+        `;
+    }).join("");
+
+    listEl.querySelectorAll("input[type='checkbox']").forEach(cb => {
+        cb.addEventListener("change", () => {
+            const key = cb.getAttribute("data-col-key");
+            const currentPrefs = getColumnPrefs(cardKey);
+            currentPrefs[key] = cb.checked;
+            saveColumnPrefs(currentPrefs, cardKey);
+            renderDeliverySplitPersonalDisplayCheckboxes(tableKey);
+        });
+    });
+}
+
+function toggleDeliverySplitPersonalDisplayMenu(tableKey, e) {
+    if (e) e.stopPropagation();
+    const isT1 = tableKey === "t1";
+    const prefix = isT1 ? "deliveryT1" : "deliveryT2";
+    const otherPrefix = isT1 ? "deliveryT2" : "deliveryT1";
+    const menu = document.getElementById(`${prefix}PersonalDisplayMenu`);
+    const btn = document.getElementById(`btn${isT1 ? 'DeliveryT1' : 'DeliveryT2'}PersonalDisplay`);
+    if (!menu) return;
+
+    const isHidden = menu.classList.contains("hidden");
+    // Close other split menus
+    document.getElementById(`${otherPrefix}PersonalDisplayMenu`)?.classList.add("hidden");
+    document.getElementById(`${prefix}HighlightMenu`)?.classList.add("hidden");
+    document.getElementById(`${otherPrefix}HighlightMenu`)?.classList.add("hidden");
+
+    if (isHidden) {
+        renderDeliverySplitPersonalDisplayCheckboxes(tableKey);
+        menu.classList.remove("hidden");
+        positionDropdownWithinViewport(menu, btn);
+        if (typeof lucide !== "undefined") lucide.createIcons();
+    } else {
+        menu.classList.add("hidden");
+    }
+    updateActiveDropdownCardZIndex();
+}
+window.toggleDeliverySplitPersonalDisplayMenu = toggleDeliverySplitPersonalDisplayMenu;
+
+function closeDeliverySplitPersonalDisplayMenu(tableKey) {
+    const prefix = tableKey === "t1" ? "deliveryT1" : "deliveryT2";
+    document.getElementById(`${prefix}PersonalDisplayMenu`)?.classList.add("hidden");
+    updateActiveDropdownCardZIndex();
+}
+window.closeDeliverySplitPersonalDisplayMenu = closeDeliverySplitPersonalDisplayMenu;
+
+function setDeliverySplitPersonalDisplayAll(tableKey) {
+    const cardKey = tableKey === "t1" ? "WAITING_DELIVERY" : "DELIVERING";
+    const prefs = {};
+    DASHBOARD_COLUMNS.forEach(c => { prefs[c.key] = true; });
+    saveColumnPrefs(prefs, cardKey);
+    renderDeliverySplitPersonalDisplayCheckboxes(tableKey);
+}
+window.setDeliverySplitPersonalDisplayAll = setDeliverySplitPersonalDisplayAll;
+
+function resetDeliverySplitPersonalDisplay(tableKey) {
+    const cardKey = tableKey === "t1" ? "WAITING_DELIVERY" : "DELIVERING";
+    resetColumnPrefsForActiveCard(cardKey);
+    renderDeliverySplitPersonalDisplayCheckboxes(tableKey);
+    showToast(`បានកំណត់ជួរឈររបស់ "${getCardDisplayName(cardKey)}" ទៅលំនាំដើម`, "info");
+}
+window.resetDeliverySplitPersonalDisplay = resetDeliverySplitPersonalDisplay;
+
+function toggleDeliverySplitHighlightMenu(tableKey, e) {
+    if (e) e.stopPropagation();
+    const isT1 = tableKey === "t1";
+    const prefix = isT1 ? "deliveryT1" : "deliveryT2";
+    const otherPrefix = isT1 ? "deliveryT2" : "deliveryT1";
+    const menu = document.getElementById(`${prefix}HighlightMenu`);
+    const btn = document.getElementById(`btn${isT1 ? 'DeliveryT1' : 'DeliveryT2'}HighlightColor`);
+    if (!menu) return;
+
+    const isHidden = menu.classList.contains("hidden");
+    document.getElementById(`${prefix}PersonalDisplayMenu`)?.classList.add("hidden");
+    document.getElementById(`${otherPrefix}PersonalDisplayMenu`)?.classList.add("hidden");
+    document.getElementById(`${otherPrefix}HighlightMenu`)?.classList.add("hidden");
+
+    if (isHidden) {
+        menu.classList.remove("hidden");
+        positionDropdownWithinViewport(menu, btn);
+        if (typeof lucide !== "undefined") lucide.createIcons();
+    } else {
+        menu.classList.add("hidden");
+    }
+    updateActiveDropdownCardZIndex();
+}
+window.toggleDeliverySplitHighlightMenu = toggleDeliverySplitHighlightMenu;
 
 // Generate Mini Pipeline Progress Bar for Table
 function getStageProgressHtml(order) {
@@ -5489,7 +6152,10 @@ function focusActiveSearchInput() {
     if (currentTab === "register") targetId = "searchCardsRegisterInput";
     else if (currentTab === "picking") targetId = "searchCardsPickingInput";
     else if (currentTab === "checking") targetId = "searchCardsCheckingInput";
-    else if (currentTab === "delivery") targetId = "searchCardsDeliveryInput";
+    else if (currentTab === "delivery") {
+        const dashView = document.getElementById("view-dashboard");
+        targetId = (dashView && !dashView.classList.contains("hidden")) ? "deliveryT1SearchInput" : "searchCardsDeliveryInput";
+    }
     else if (currentTab === "incompleted-delivery") targetId = "searchCardsIncompletedInput";
     else if (currentTab === "daily-delivery") targetId = "dailyDeliverySearchInput";
 
@@ -7186,42 +7852,35 @@ function updateActiveDropdownCardZIndex() {
     const t2Hl = document.getElementById("dailyT2HighlightMenu");
     const mainPd = document.getElementById("personalDisplayMenu");
     const mainHl = document.getElementById("highlightColorMenu");
+    const delT1Menu = document.getElementById("deliveryT1PersonalDisplayMenu");
+    const delT1Hl = document.getElementById("deliveryT1HighlightMenu");
+    const delT2Menu = document.getElementById("deliveryT2PersonalDisplayMenu");
+    const delT2Hl = document.getElementById("deliveryT2HighlightMenu");
 
     const t1Open = (t1Menu && !t1Menu.classList.contains("hidden")) || (t1Hl && !t1Hl.classList.contains("hidden"));
     const t2Open = (t2Menu && !t2Menu.classList.contains("hidden")) || (t2Hl && !t2Hl.classList.contains("hidden"));
     const mainOpen = (mainPd && !mainPd.classList.contains("hidden")) || (mainHl && !mainHl.classList.contains("hidden"));
+    const delT1Open = (delT1Menu && !delT1Menu.classList.contains("hidden")) || (delT1Hl && !delT1Hl.classList.contains("hidden"));
+    const delT2Open = (delT2Menu && !delT2Menu.classList.contains("hidden")) || (delT2Hl && !delT2Hl.classList.contains("hidden"));
 
-    const cardT1 = document.getElementById("dailyRecentOrdersCard");
-    const cardT2 = document.getElementById("dailyCompletedOrdersCard");
-    const mainToolbar = document.getElementById("personalDisplayDropdownContainer")?.closest(".glass-panel-elevated");
+    const toggleElev = (el, isOpen) => {
+        if (!el) return;
+        if (isOpen) {
+            el.style.setProperty("z-index", "60", "important");
+            el.classList.add("dropdown-active");
+        } else {
+            el.style.removeProperty("z-index");
+            el.classList.remove("dropdown-active");
+        }
+    };
 
-    if (cardT1) {
-        if (t1Open) {
-            cardT1.style.setProperty("z-index", "60", "important");
-            cardT1.classList.add("dropdown-active");
-        } else {
-            cardT1.style.removeProperty("z-index");
-            cardT1.classList.remove("dropdown-active");
-        }
-    }
-    if (cardT2) {
-        if (t2Open) {
-            cardT2.style.setProperty("z-index", "60", "important");
-            cardT2.classList.add("dropdown-active");
-        } else {
-            cardT2.style.removeProperty("z-index");
-            cardT2.classList.remove("dropdown-active");
-        }
-    }
-    if (mainToolbar) {
-        if (mainOpen) {
-            mainToolbar.style.setProperty("z-index", "60", "important");
-            mainToolbar.classList.add("dropdown-active");
-        } else {
-            mainToolbar.style.removeProperty("z-index");
-            mainToolbar.classList.remove("dropdown-active");
-        }
-    }
+    toggleElev(document.getElementById("dailyRecentOrdersCard"), t1Open);
+    toggleElev(document.getElementById("dailyCompletedOrdersCard"), t2Open);
+    toggleElev(document.getElementById("personalDisplayDropdownContainer")?.closest(".glass-panel-elevated"), mainOpen);
+    toggleElev(document.getElementById("deliveryT1Section"), delT1Open);
+    toggleElev(document.getElementById("deliveryT1ToolbarBar"), delT1Open);
+    toggleElev(document.getElementById("deliveryT2Section"), delT2Open);
+    toggleElev(document.getElementById("deliveryT2ToolbarBar"), delT2Open);
 }
 window.updateActiveDropdownCardZIndex = updateActiveDropdownCardZIndex;
 
@@ -7332,7 +7991,11 @@ window.addEventListener("resize", () => {
         { menu: document.getElementById("dailyT1PersonalDisplayMenu"), btn: document.getElementById("btnDailyT1PersonalDisplay") },
         { menu: document.getElementById("dailyT1HighlightMenu"), btn: document.getElementById("btnDailyT1HighlightColor") || document.getElementById("btnDailyT1Highlight") },
         { menu: document.getElementById("dailyT2PersonalDisplayMenu"), btn: document.getElementById("btnDailyT2PersonalDisplay") },
-        { menu: document.getElementById("dailyT2HighlightMenu"), btn: document.getElementById("btnDailyT2HighlightColor") || document.getElementById("btnDailyT2Highlight") }
+        { menu: document.getElementById("dailyT2HighlightMenu"), btn: document.getElementById("btnDailyT2HighlightColor") || document.getElementById("btnDailyT2Highlight") },
+        { menu: document.getElementById("deliveryT1PersonalDisplayMenu"), btn: document.getElementById("btnDeliveryT1PersonalDisplay") },
+        { menu: document.getElementById("deliveryT1HighlightMenu"), btn: document.getElementById("btnDeliveryT1HighlightColor") },
+        { menu: document.getElementById("deliveryT2PersonalDisplayMenu"), btn: document.getElementById("btnDeliveryT2PersonalDisplay") },
+        { menu: document.getElementById("deliveryT2HighlightMenu"), btn: document.getElementById("btnDeliveryT2HighlightColor") }
     ];
     menus.forEach(item => {
         if (item.menu && !item.menu.classList.contains("hidden") && item.btn) {
@@ -9694,6 +10357,20 @@ function closeTopActiveModal() {
         highlightMenu.classList.add("hidden");
         return true;
     }
+    const splitMenus = [
+        "deliveryT1PersonalDisplayMenu",
+        "deliveryT2PersonalDisplayMenu",
+        "deliveryT1HighlightMenu",
+        "deliveryT2HighlightMenu"
+    ];
+    for (const id of splitMenus) {
+        const el = document.getElementById(id);
+        if (el && !el.classList.contains("hidden")) {
+            el.classList.add("hidden");
+            updateActiveDropdownCardZIndex();
+            return true;
+        }
+    }
     return false;
 }
 
@@ -10274,21 +10951,21 @@ function applyHighlightColor(colorObj, save = true) {
     `;
 
     // Update UI elements in the menu and button across all tables
-    ["highlightColorSwatchPreview", "dailyT1HighlightColorSwatchPreview", "dailyT2HighlightColorSwatchPreview"].forEach(id => {
+    ["highlightColorSwatchPreview", "dailyT1HighlightColorSwatchPreview", "dailyT2HighlightColorSwatchPreview", "deliveryT1HighlightColorSwatchPreview", "deliveryT2HighlightColorSwatchPreview"].forEach(id => {
         const swatchPreview = document.getElementById(id);
         if (swatchPreview) {
             swatchPreview.style.backgroundColor = colorObj.hex;
         }
     });
 
-    ["customColorHex", "dailyT1CustomColorHex", "dailyT2CustomColorHex"].forEach(id => {
+    ["customColorHex", "dailyT1CustomColorHex", "dailyT2CustomColorHex", "deliveryT1CustomColorHex", "deliveryT2CustomColorHex"].forEach(id => {
         const hexLabel = document.getElementById(id);
         if (hexLabel) {
             hexLabel.textContent = colorObj.hex.toUpperCase();
         }
     });
 
-    ["customColorInput", "dailyT1CustomColorInput", "dailyT2CustomColorInput"].forEach(id => {
+    ["customColorInput", "dailyT1CustomColorInput", "dailyT2CustomColorInput", "deliveryT1CustomColorInput", "deliveryT2CustomColorInput"].forEach(id => {
         const customInput = document.getElementById(id);
         if (customInput && customInput.value.toLowerCase() !== colorObj.hex.toLowerCase()) {
             customInput.value = colorObj.hex;
@@ -10397,7 +11074,7 @@ function clearAllHighlights() {
 
 function updateHighlightCountBadge() {
     const count = AppState.highlightedOrders ? AppState.highlightedOrders.size : 0;
-    ["highlightCountBadge", "dailyT1HighlightCountBadge", "dailyT2HighlightCountBadge"].forEach(id => {
+    ["highlightCountBadge", "dailyT1HighlightCountBadge", "dailyT2HighlightCountBadge", "deliveryT1HighlightCountBadge", "deliveryT2HighlightCountBadge"].forEach(id => {
         const badge = document.getElementById(id);
         if (!badge) return;
         if (count > 0) {
@@ -10423,8 +11100,8 @@ function setupHighlightColorMenu() {
     const customInput = document.getElementById("customColorInput");
     const clearBtn = document.getElementById("btnClearHighlights");
 
-    // Populate preset swatches across all 3 tables (Dashboard, Recent Orders, Completed Orders)
-    ["presetColorsList", "dailyT1PresetColorsList", "dailyT2PresetColorsList"].forEach(cid => {
+    // Populate preset swatches across all tables (Dashboard, Daily Delivery, 4. Delivery Split)
+    ["presetColorsList", "dailyT1PresetColorsList", "dailyT2PresetColorsList", "deliveryT1PresetColorsList", "deliveryT2PresetColorsList"].forEach(cid => {
         const presetsContainer = document.getElementById(cid);
         if (presetsContainer) {
             presetsContainer.innerHTML = HIGHLIGHT_COLOR_PRESETS.map(p => `
@@ -10468,10 +11145,9 @@ function setupHighlightColorMenu() {
             e.stopPropagation();
             menu.classList.toggle("hidden");
             updateActiveDropdownCardZIndex();
-            const m1 = document.getElementById("dailyT1HighlightMenu");
-            if (m1) m1.classList.add("hidden");
-            const m2 = document.getElementById("dailyT2HighlightMenu");
-            if (m2) m2.classList.add("hidden");
+            ["dailyT1HighlightMenu", "dailyT2HighlightMenu", "deliveryT1HighlightMenu", "deliveryT2HighlightMenu"].forEach(mid => {
+                document.getElementById(mid)?.classList.add("hidden");
+            });
             if (!menu.classList.contains("hidden")) {
                 positionDropdownWithinViewport(menu, btnToggle);
                 if (typeof lucide !== "undefined") lucide.createIcons();
@@ -10479,31 +11155,26 @@ function setupHighlightColorMenu() {
         });
     }
 
-    // Close when clicking outside
+    // Close when clicking outside across all dropdown menus
+    const outsideClickPairs = [
+        { containerId: "highlightColorDropdownContainer", menuId: "highlightColorMenu" },
+        { containerId: "dailyT1HighlightDropdownContainer", menuId: "dailyT1HighlightMenu" },
+        { containerId: "dailyT2HighlightDropdownContainer", menuId: "dailyT2HighlightMenu" },
+        { containerId: "dailyT1PersonalDisplayDropdownContainer", menuId: "dailyT1PersonalDisplayMenu" },
+        { containerId: "dailyT2PersonalDisplayDropdownContainer", menuId: "dailyT2PersonalDisplayMenu" },
+        { containerId: "deliveryT1HighlightDropdownContainer", menuId: "deliveryT1HighlightMenu" },
+        { containerId: "deliveryT2HighlightDropdownContainer", menuId: "deliveryT2HighlightMenu" },
+        { containerId: "deliveryT1PersonalDisplayDropdownContainer", menuId: "deliveryT1PersonalDisplayMenu" },
+        { containerId: "deliveryT2PersonalDisplayDropdownContainer", menuId: "deliveryT2PersonalDisplayMenu" }
+    ];
     document.addEventListener("click", (e) => {
-        if (container && !container.contains(e.target) && menu) {
-            menu.classList.add("hidden");
-        }
-        const dailyT1HlContainer = document.getElementById("dailyT1HighlightDropdownContainer");
-        const dailyT1HlMenu = document.getElementById("dailyT1HighlightMenu");
-        if (dailyT1HlContainer && dailyT1HlMenu && !dailyT1HlContainer.contains(e.target)) {
-            dailyT1HlMenu.classList.add("hidden");
-        }
-        const dailyT2HlContainer = document.getElementById("dailyT2HighlightDropdownContainer");
-        const dailyT2HlMenu = document.getElementById("dailyT2HighlightMenu");
-        if (dailyT2HlContainer && dailyT2HlMenu && !dailyT2HlContainer.contains(e.target)) {
-            dailyT2HlMenu.classList.add("hidden");
-        }
-        const dailyT1Container = document.getElementById("dailyT1PersonalDisplayDropdownContainer");
-        const dailyT1Menu = document.getElementById("dailyT1PersonalDisplayMenu");
-        if (dailyT1Container && dailyT1Menu && !dailyT1Container.contains(e.target)) {
-            dailyT1Menu.classList.add("hidden");
-        }
-        const dailyT2Container = document.getElementById("dailyT2PersonalDisplayDropdownContainer");
-        const dailyT2Menu = document.getElementById("dailyT2PersonalDisplayMenu");
-        if (dailyT2Container && dailyT2Menu && !dailyT2Container.contains(e.target)) {
-            dailyT2Menu.classList.add("hidden");
-        }
+        outsideClickPairs.forEach(({ containerId, menuId }) => {
+            const c = document.getElementById(containerId);
+            const m = document.getElementById(menuId);
+            if (c && m && !c.contains(e.target)) {
+                m.classList.add("hidden");
+            }
+        });
         updateActiveDropdownCardZIndex();
     });
 }
