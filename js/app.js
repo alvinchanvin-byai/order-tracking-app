@@ -7715,7 +7715,7 @@ const DAILY_T1_COLUMNS = [
     { key: "actions", label: "សកម្មភាព (Action)" }
 ];
 
-// Table 2: Completed Order Columns (17 Columns)
+// Table 2: Completed Order Columns (18 Columns)
 const DAILY_T2_COLUMNS = [
     { key: "status", label: "Status" },
     { key: "soDate", label: "SO Date" },
@@ -7728,6 +7728,7 @@ const DAILY_T2_COLUMNS = [
     { key: "invoiceAmount", label: "Invoice Amount" },
     { key: "documentType", label: "Document Type" },
     { key: "bu", label: "BU" },
+    { key: "totalPackage", label: "Total Packages" },
     { key: "driver", label: "អ្នកដឹក (Driver)" },
     { key: "startTime", label: "ពេលចេញ (Start)" },
     { key: "endTime", label: "ពេលដល់ (End)" },
@@ -9188,6 +9189,7 @@ function renderDailyDeliveryTable2(orders) {
             <th data-daily-t2-col="invoiceAmount" class="py-3.5 px-3 text-right whitespace-nowrap">Invoice Amount</th>
             <th data-daily-t2-col="documentType" class="py-3.5 px-3 text-center whitespace-nowrap">Document Type</th>
             <th data-daily-t2-col="bu" class="py-3.5 px-3 text-center whitespace-nowrap">BU</th>
+            <th data-daily-t2-col="totalPackage" class="py-3.5 px-3 text-center whitespace-nowrap">Total Packages</th>
             <th data-daily-t2-col="driver" class="py-3.5 px-3 text-left whitespace-nowrap">អ្នកដឹក (Driver)</th>
             <th data-daily-t2-col="startTime" class="py-3.5 px-3 text-center whitespace-nowrap">ពេលចេញ (Start)</th>
             <th data-daily-t2-col="endTime" class="py-3.5 px-3 text-center whitespace-nowrap">ពេលដល់ (End)</th>
@@ -9229,6 +9231,7 @@ function renderDailyDeliveryTable2(orders) {
         const badge = getStatusBadgeInfo(order);
         const soDateStr = formatSoDateDisplay(order.timestamp || order.soDate || order.so_date || order.date);
         const amtStr = formatInvoiceAmountWithCurrency(order.invoiceAmount, order.currency);
+        const pkgStr = formatPackageWithUnit(order.totalPackage, order.packageUnit);
         const startTimeStr = order.deliveryStartTime ? formatDateTimeDisplay(order.deliveryStartTime) : "-";
         const endTimeStr = order.deliveryEndTime ? formatDateTimeDisplay(order.deliveryEndTime) : "-";
         const durationStr = order.deliveryDuration || calculateDurationHhMm(order.deliveryStartTime, order.deliveryEndTime);
@@ -9322,6 +9325,11 @@ function renderDailyDeliveryTable2(orders) {
                 <!-- BU -->
                 <td data-daily-t2-col="bu" class="py-3 px-3 text-center whitespace-nowrap">
                     ${renderBUBadge(order.bu)}
+                </td>
+
+                <!-- Total Packages -->
+                <td data-daily-t2-col="totalPackage" class="py-3 px-3 text-center whitespace-nowrap">
+                    ${pkgStr !== "-" ? `<span class="px-2 py-0.5 rounded-md bg-purple-50 text-purple-700 font-bold text-xs">${pkgStr}</span>` : '<span class="text-slate-300 font-semibold">-</span>'}
                 </td>
 
                 <!-- 10. Driver -->
@@ -9564,7 +9572,7 @@ function exportDailyDeliveryToExcel() {
     // Sheet 2: Completed Orders
     const headers2 = [
         "Status", "SO Date", "SO#", "Customer Name", "City / Province", "Khan / District", 
-        "Packing List#", "Invoice#", "Invoice Amount", "Document Type", "BU", "Driver", "Start Delivery Time", 
+        "Packing List#", "Invoice#", "Invoice Amount", "Document Type", "BU", "Total Packages", "Driver", "Start Delivery Time", 
         "End Delivery Time", "Duration", "Payment Receipt"
     ];
     const rows2 = allCompletedOrders.map(o => [
@@ -9579,6 +9587,7 @@ function exportDailyDeliveryToExcel() {
         formatInvoiceAmountWithCurrency(o.invoiceAmount, o.currency),
         o.documentType || "SO to customer",
         o.bu || "-",
+        formatPackageWithUnit(o.totalPackage, o.packageUnit),
         o.deliveryBy || "-",
         o.deliveryStartTime ? formatDateTimeDisplay(o.deliveryStartTime) : "-",
         o.deliveryEndTime ? formatDateTimeDisplay(o.deliveryEndTime) : "-",
