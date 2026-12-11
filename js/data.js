@@ -462,17 +462,10 @@ function normalizeDateParts(p1, p2, rawYy) {
 
     const pad = (n) => String(n).padStart(2, '0');
 
-    // 1. If month > 12 and day <= 12, definitely swapped (US locale MM/DD where DD > 12)
+    // Only swap if month > 12 and day <= 12 (unambiguously US MM/DD where DD > 12).
+    // Strictly preserve dd/mm/yy otherwise so valid dates like 11/12/26 (Dec 11) and 12/11/26 (Nov 12) are never flipped.
     if (month > 12 && day <= 12) {
         const tmp = day; day = month; month = tmp;
-    }
-    // 2. Auto-repair corrupted Nov 12 / Dec 11 records:
-    // In Nov 2026, any record with month=12 and day<=12 was mistakenly swapped by the prior bug.
-    else if (year === 2026 && month === 12 && day <= 12) {
-        const now = new Date();
-        if (now.getFullYear() === 2026 && (now.getMonth() + 1) <= 11) {
-            const tmp = day; day = month; month = tmp;
-        }
     }
 
     const yy = String(year).slice(-2);
@@ -672,6 +665,79 @@ function formatDurationHhMm(val, startStr, endStr) {
     return str;
 }
 
+const LEGACY_NOV12_DATE_FIELDS = [
+    "timestamp", "pickingStartTime", "pickingEndTime",
+    "checkingStartTime", "checkingEndTime",
+    "deliveryStartTime", "deliveryEndTime", "lastUpdated"
+];
+const LEGACY_NOV12_EXACT_SOS = new Set([
+    "SO-DHC-0005576",
+    "SO-DHC-0005626",
+    "SO-DHC-0005627"
+]);
+
+function isSwappedNov12Value(val) {
+    if (!val || typeof val !== "string") return false;
+    return /^\s*'?11\/12\/(?:26|2026)(?:\s|$)/.test(val);
+}
+
+function swap1112To1211(val) {
+    if (!val || typeof val !== "string") return val;
+    return val.replace(/^(\s*'?)11\/12\/(26|2026)/, (_, prefix, yr) => `${prefix}12/11/${yr.slice(-2)}`);
+}
+
+/**
+ * Detects orders from November 12, 2026 whose dates were historically stored as 11/12/26
+ * without ever altering legitimate December 11, 2026 (11/12/26) orders.
+ */
+function isOrderLegacyNov12Swapped(order) {
+    if (!order) return false;
+    const has1112 = LEGACY_NOV12_DATE_FIELDS.some(f => isSwappedNov12Value(order[f]));
+    if (!has1112) return false;
+
+    const cleanSo = String(order.soNumber || order.orderNumber || order.so || "").trim().toUpperCase();
+    if (/2611\d+/i.test(cleanSo) || LEGACY_NOV12_EXACT_SOS.has(cleanSo)) {
+        return true;
+    }
+
+    // Any other date field on the same order in Nov 1..19, 2026 proves 11/12/26 on this order is Nov 12, 2026
+    const hasNov1To19 = LEGACY_NOV12_DATE_FIELDS.some(f => {
+        const v = order[f];
+        return typeof v === "string" && /^\s*'?(?:0[1-9]|1\d)\/11\/(?:26|2026)(?:\s|$)/.test(v);
+    });
+    return hasNov1To19;
+}
+
+function repairLegacyNov12DatesForOrder(order, forceRepair = false) {
+    if (!order) return order;
+    if (!forceRepair && !isOrderLegacyNov12Swapped(order)) return order;
+
+    LEGACY_NOV12_DATE_FIELDS.forEach(f => {
+        if (isSwappedNov12Value(order[f])) {
+            order[f] = swap1112To1211(order[f]);
+        }
+    });
+    if (isSwappedNov12Value(order.soDate)) order.soDate = swap1112To1211(order.soDate);
+    if (isSwappedNov12Value(order.so_date)) order.so_date = swap1112To1211(order.so_date);
+    return order;
+}
+
+function repairLegacyNov12DatesBatch(orders) {
+    if (!Array.isArray(orders) || orders.length === 0) return orders;
+    const firstDecIndex = orders.findIndex(o => {
+        const ts = String((o && o.timestamp) || "");
+        return /^\s*'?(?:0[1-9]|10)\/12\/(?:26|2026)(?:\s|$)/.test(ts);
+    });
+    orders.forEach((order, idx) => {
+        const beforeDecBatch = (firstDecIndex !== -1 && idx < firstDecIndex);
+        const has1112 = order && LEGACY_NOV12_DATE_FIELDS.some(f => isSwappedNov12Value(order[f]));
+        if (has1112) {
+            repairLegacyNov12DatesForOrder(order, beforeDecBatch);
+        }
+    });
+    return orders;
+}
+
 window.calculateDuration = calculateDuration;
 window.calculateDurationHhMm = calculateDuration;
 window.formatDurationHhMm = formatDurationHhMm;
@@ -681,5 +747,7 @@ window.normalizeDateParts = normalizeDateParts;
 window.formatDateTimeDisplay = formatDateTimeDisplay;
 window.formatDateDisplay = formatDateDisplay;
 window.parseAppDateTime = parseAppDateTime;
+window.repairLegacyNov12DatesForOrder = repairLegacyNov12DatesForOrder;
+window.repairLegacyNov12DatesBatch = repairLegacyNov12DatesBatch;
 
 
