@@ -773,6 +773,9 @@ window.parsePaymentReceiptString = parsePaymentReceiptString;
 // Normalize all date and status fields of an order object
 function normalizeOrderDates(order) {
     if (!order) return order;
+    if (typeof repairLegacyNov12DatesForOrder === "function") {
+        repairLegacyNov12DatesForOrder(order);
+    }
     let attempts = Number(order.deliveryAttempts) || 1;
     if (order.status) {
         const m = String(order.status).match(/^(\d+)(?:st|nd|rd|th)\s+(?:Success|Delivery)$/i);
@@ -3264,6 +3267,9 @@ function applyLiveServerUpdate(fullData) {
     let hasOrderChanges = false;
 
     if (fullData.orders && Array.isArray(fullData.orders)) {
+        if (typeof repairLegacyNov12DatesBatch === "function") {
+            repairLegacyNov12DatesBatch(fullData.orders);
+        }
         const incomingOrders = fullData.orders.map(normalizeOrderDates);
         
         // Fast signature comparison (including paymentReceipt)
@@ -13569,6 +13575,9 @@ async function syncFromGoogleSheet() {
 
         let updatedMsg = [];
         if (data.orders && data.orders.length > 0) {
+            if (typeof repairLegacyNov12DatesBatch === "function") {
+                repairLegacyNov12DatesBatch(data.orders);
+            }
             const incomingOrders = data.orders.map(normalizeOrderDates);
             const dailySos = getDailyCompletedOrderSos();
             const merged = incomingOrders.map(inc => {
