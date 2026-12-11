@@ -670,17 +670,50 @@ function normalizeDatePartsGAS(p1, p2, yr) {
   
   if (mo > 12 && d <= 12) {
     var tmp = d; d = mo; mo = tmp;
-  } else if (y === 2026 && mo === 12 && d <= 12) {
-    var now = new Date();
-    if (now.getFullYear() === 2026 && (now.getMonth() + 1) <= 11) {
-      var tmp = d; d = mo; mo = tmp;
-    }
   }
   return {
     day: d < 10 ? "0" + d : "" + d,
     month: mo < 10 ? "0" + mo : "" + mo,
     year: String(y).slice(-2)
   };
+}
+
+function repairLegacyNov12OrdersGAS(ordersList) {
+  if (!ordersList || !ordersList.length) return ordersList;
+  var dateFields = ["timestamp", "pickingStartTime", "pickingEndTime", "checkingStartTime", "checkingEndTime", "deliveryStartTime", "deliveryEndTime", "lastUpdated"];
+  var exactNov12Sos = { "SO-DHC-0005576": true, "SO-DHC-0005626": true, "SO-DHC-0005627": true };
+  var firstDecIdx = -1;
+  for (var i = 0; i < ordersList.length; i++) {
+    var ts = String((ordersList[i] && ordersList[i].timestamp) || "");
+    if (/^\s*'?(?:0[1-9]|10)\/12\/(?:26|2026)(?:\s|$)/.test(ts)) {
+      firstDecIdx = i;
+      break;
+    }
+  }
+  for (var i = 0; i < ordersList.length; i++) {
+    var o = ordersList[i];
+    if (!o) continue;
+    var has1112 = false;
+    var hasNov1To19 = false;
+    for (var f = 0; f < dateFields.length; f++) {
+      var val = String(o[dateFields[f]] || "");
+      if (/^\s*'?11\/12\/(?:26|2026)(?:\s|$)/.test(val)) has1112 = true;
+      if (/^\s*'?(?:0[1-9]|1\d)\/11\/(?:26|2026)(?:\s|$)/.test(val)) hasNov1To19 = true;
+    }
+    if (!has1112) continue;
+    var so = String(o.soNumber || "").trim().toUpperCase();
+    var isLegacy = /2611\d+/i.test(so) || !!exactNov12Sos[so] || hasNov1To19 || (firstDecIdx !== -1 && i < firstDecIdx);
+    if (isLegacy) {
+      for (var f = 0; f < dateFields.length; f++) {
+        var key = dateFields[f];
+        var v = String(o[key] || "");
+        if (/^\s*'?11\/12\/(?:26|2026)(?:\s|$)/.test(v)) {
+          o[key] = v.replace(/^(\s*'?)11\/12\/(26|2026)/, "$112/11/26");
+        }
+      }
+    }
+  }
+  return ordersList;
 }
 
 /**
@@ -1390,6 +1423,8 @@ function doGet(e) {
           deliveryBy: String(row[cDriver] || "")
         };
       });
+
+      repairLegacyNov12OrdersGAS(data);
 
       // Auto-reconcile Sheet Column P whenever a status divergence is detected
       if (statusColChanged && cStatus !== -1 && data.length > 0) {
