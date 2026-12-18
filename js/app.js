@@ -4497,26 +4497,54 @@ function unmarkOrderCompletedFromDaily(soNumber, broadcastCloud = true) {
     }
 }
 
+// Helper: Check if a date value matches the Current Date (Today)
+function isSameAsCurrentDate(dateVal) {
+    if (!dateVal || dateVal === "-" || String(dateVal).trim() === "") return false;
+    let d = null;
+    if (typeof parseAppDateTime === "function") {
+        d = parseAppDateTime(dateVal);
+    }
+    if (!d || isNaN(d.getTime())) {
+        const m = String(dateVal).trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+        if (m) {
+            let yr = parseInt(m[3], 10);
+            if (yr < 100) yr += 2000;
+            d = new Date(yr, parseInt(m[2], 10) - 1, parseInt(m[1], 10));
+        }
+    }
+    if (!d || isNaN(d.getTime())) return false;
+    const now = new Date();
+    return d.getFullYear() === now.getFullYear() &&
+           d.getMonth() === now.getMonth() &&
+           d.getDate() === now.getDate();
+}
+
 // Daily Delivery Predicates
-// Table 1: Recent Order (បាន Start Delivery ហើយកំពុងស្ថិតនៅលើផ្លូវ)
+// Table 1: Recent Order (បាន Start Delivery ក្នុងថ្ងៃនេះ Current Date ហើយកំពុងស្ថិតនៅលើផ្លូវ)
 function isDailyDeliveryRecentOrder(order) {
     if (!order) return false;
     const s = (order.status || "").toLowerCase().trim();
 
-    // បើ order បានបញ្ចប់ការដឹក (មាន deliveryEndTime ឬ status Success/Incomplete/Return) គឺមិនស្ថិតក្នុង Recent Order ទេ
+    // បើ order បានបញ្ចប់ការដឹក (មាន deliveryEndTime ឬ status Success/Incompleted/Return/Completed) គឺមិនស្ថិតក្នុង Recent Order ទេ
     if (order.deliveryEndTime && String(order.deliveryEndTime).trim() !== "" && String(order.deliveryEndTime).trim() !== "-") return false;
-    if (s === "success" || s.endsWith("success") || s === "delivered" || s === "incomplete" || s === "return" || 
-        s.includes("ជោគជ័យ") || s.includes("មិនបានជោគជ័យ") || s.includes("ត្រឡប់") || s.includes("បង្វែរ")) return false;
+    if (s === "success" || s.endsWith("success") || s.includes("success") || s === "delivered" || s === "completed" ||
+        s === "incomplete" || s === "incompleted" || s.includes("incomplete") ||
+        s === "return" || s.includes("return") ||
+        s.includes("ជោគជ័យ") || s.includes("ប្រគល់") || s.includes("មិនបានជោគជ័យ") || s.includes("មិនជោគជ័យ") || s.includes("ត្រឡប់") || s.includes("បង្វែរ")) {
+        return false;
+    }
 
-    // ត្រូវតែបានចុច Start Delivery (មាន deliveryStartTime) ឬ status ជា In Delivery / Nth Delivery
-    if (order.deliveryStartTime && String(order.deliveryStartTime).trim() !== "" && String(order.deliveryStartTime).trim() !== "-") {
-        return true;
+    // ត្រូវតែកំពុងស្ថិតក្នុងដំណាក់កាលដឹកជញ្ជូន (មាន deliveryStartTime ឬ status Delivering / In Delivery)
+    const hasStartTime = Boolean(order.deliveryStartTime && String(order.deliveryStartTime).trim() !== "" && String(order.deliveryStartTime).trim() !== "-");
+    const isDeliveringStatus = (s === "in delivery" || s.includes("in delivery") || s === "delivering" || s.includes("delivering") ||
+        /^(\d+(?:st|nd|rd|th))\s+deliver(y|ing)$/i.test(s) || s.includes("កំពុងដឹក"));
+    if (!hasStartTime && !isDeliveringStatus) {
+        return false;
     }
-    if (s === "in delivery" || s.includes("in delivery") || s === "delivering" || s.includes("delivering") || 
-        /^(\d+(?:st|nd|rd|th))\s+deliver(y|ing)$/i.test(s) || s.includes("កំពុងដឹក")) {
-        return true;
-    }
-    return false;
+
+    // ថ្ងៃដឹកចេញ (Start Delivery Date) ត្រូវតែជា Current Date (ថ្ងៃនេះ) ប៉ុណ្ណោះ
+    const startDateVal = hasStartTime ? order.deliveryStartTime : (order.lastUpdated || order.timestamp);
+    return isSameAsCurrentDate(startDateVal);
 }
 
 // Table 2: Completed Order (Order ដែលបានបញ្ចប់ការដឹក Success, Incompleted, ឬ Return)
@@ -8302,12 +8330,7 @@ function matchesDailyDeliveryFilter(order) {
         if (!match) return false;
     }
 
-    // 2. Date Filter
-    // Ongoing Delivering orders (Recent Orders) must ALWAYS stay active in the Recent Order queue until End Delivery:
-    // Any order with Status: Delivering (whether started yesterday or earlier) is forwarded to Today until completed.
-    if (isDailyDeliveryRecentOrder(order)) {
-        return true;
-    }
+    // 2. Date Filter (Applies uniformly to both Recent Order and Completed Order)
     const preset = dd.datePreset || "TODAY";
     const customDate = dd.filterDate || "";
 
